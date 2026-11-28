@@ -21,8 +21,9 @@ from __future__ import annotations
 # Число тестов набора (карточка, критерий §9.2 п.4) — ровно, не «не меньше»: поднимать вместе с
 # каждым добавленным тестом набора (и число записи выше), шаг CI передаёт его в --isolation-min.
 # Уменьшать — только вместе с карточкой и решением A0.
-# 0022: +7 тестов перечня и +2 параметра стража функций (test_isolation_release_admin.py).
-ISOLATION_MIN = 363
+# 0022: +7 тестов перечня и +2 параметра стража функций (test_isolation_release_admin.py);
+# 0022 р.1 (A8-0022-1): +2 — черновик прежней пары не отдаётся и не уходит новому партнёру.
+ISOLATION_MIN = 365
 
 ISOLATION_SET: dict[str, int] = {
     # RLS: личные таблицы видит только владелец; партнёр, бывший, посторонний, аноним — нет
@@ -106,4 +107,7 @@ ISOLATION_SET: dict[str, int] = {
     "tests/test_resend_message.py::test_recipient_outsider_ex_and_missing_are_404": 1,
     "tests/test_drafts_list.py::test_only_own_open_drafts_newest_first": 1,
     "tests/test_memory_release_db.py::test_app_role_cannot_release": 1,
+    # 0022 р.1 (A8-0022-1, ТЗ §4.5 п.2, §6.1): черновик принадлежит паре, в которой создан
+    "tests/test_drafts_couple.py::test_previous_couple_draft_refused_on_every_path": 1,
+    "tests/test_0022_a8.py::test_drafts_list_does_not_offer_previous_couple_draft": 1,
 }

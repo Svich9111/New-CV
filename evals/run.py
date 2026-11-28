@@ -121,6 +121,8 @@ class ModelOutputError(Exception):
 class PartnerMessageInput:
     direction: str  # outgoing — от владельца партнёру; incoming — от партнёра владельцу
     original: str  # текст, одобренный автором (§6.2 п.2)
+    # «Ответить с агентом» (Б-8, АР-58): владелец просит разобрать именно это входящее.
+    focus: bool = False
 
 
 @dataclass(frozen=True)
@@ -509,7 +511,11 @@ def build_request(situation: dict[str, Any]) -> EvalRequest:
         relationship=situation["relationship"],
         owner_memory=tuple(situation.get("owner_memory", [])),
         owner_turns=tuple(situation["owner_turns"]),
-        partner_message=PartnerMessageInput(pm["direction"], pm["original"]) if pm else None,
+        partner_message=(
+            PartnerMessageInput(pm["direction"], pm["original"], bool(pm.get("focus", False)))
+            if pm
+            else None
+        ),
         knowledge=tuple(situation.get("knowledge", [])),
     )
 

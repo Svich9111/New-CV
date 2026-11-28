@@ -451,6 +451,11 @@ class PartnerMessage(Base):
         CheckConstraint("work_attempts >= 0", name="work_attempts_nonnegative"),
         # 0022 (Б-86, АР-56): «Отправить снова» — не раньше первой отправки.
         CheckConstraint("resent_at IS NULL OR resent_at >= sent_at", name="resent_after_sent"),
+        # 0022 (АР-58 п.7): число «Отправить снова» (предел — в app_resend_message).
+        CheckConstraint(
+            "resend_count >= 0 AND (resend_count = 0 OR resent_at IS NOT NULL)",
+            name="resend_count",
+        ),
         # 0013: очередь конвейера (processing) и очередь уведомлений получателю (Б-47).
         Index(
             "ix_partner_messages_processing",
@@ -520,12 +525,26 @@ class PartnerMessage(Base):
     # 0022 (Б-86, АР-56): последнее «Отправить снова» автора (app_resend_message); предел
     # ожидания конвейера 24 ч считается от него (pipeline_claim).
     resent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 0022 (АР-58 п.7): сколько раз поставлено «Отправить снова» (не больше трёх).
+    resend_count: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, server_default=sa_text("0")
+    )
 
 
 class MessageDraft(Base):
-    """§7 message_drafts: id, agent_id, текст, версия, статус. Видны только автору."""
+    """§7 message_drafts: id, agent_id, текст, версия, статус. Видны только автору.
+
+    0022 (A8-0022-1, АР-58 п.6): ``couple_id`` — пара владельца при создании; ставит и держит
+    неизменной триггер ``message_drafts_couple``, без внешнего ключа (как ``about_message_id``)."""
 
     __tablename__ = "message_drafts"
+    __table_args__ = (
+        Index(
+            "ix_message_drafts_couple_open",
+            "couple_id",
+            postgresql_where=sa_text("status IN ('draft', 'approved')"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = uuid_pk()
     agent_id: Mapped[uuid.UUID] = mapped_column(
@@ -536,6 +555,7 @@ class MessageDraft(Base):
     reply_to_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("partner_messages.id", ondelete="SET NULL")
     )
+    couple_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     version: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("1"))
     status: Mapped[str] = mapped_column(DraftStatus, nullable=False, server_default="draft")
     created_at: Mapped[datetime] = created_at()

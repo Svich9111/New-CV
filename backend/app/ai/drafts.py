@@ -8,11 +8,13 @@
   (``chat.screen``: при кризисе черновика нет, ответ — протокол §9.3) → ``dialog.draft``
   (``draft.v0``, схема «чувство — ситуация — потребность — просьба»; фрагменты базы знаний во вход
   черновика не идут) → проверка цитирования базы знаний (Б-77: ``quotes``; цитата — повтор, затем
-  ошибка) → запись ``texts.create_draft`` (шифрование, AAD черновика). Ничего не отправляется:
+  ошибка) → запись ``texts.create_draft`` (шифрование, AAD черновика; пара черновика — текущая,
+  её ставит БД, 0022). Ничего не отправляется:
   партнёру — только ``app_send_draft`` по «Отправить» (ФТ-08, §2 п.2).
 - ``regenerate_draft`` — «другой вариант»: прежний текст и пожелание идут модели как
   ``revision``; вариант, совпавший с прежним после нормализации, — повтор, затем ошибка; новая
-  версия — только в статусе ``draft`` и при неизменной версии (автор не правил, пока шла модель).
+  версия — только в статусе ``draft``, при неизменной версии (автор не правил, пока шла модель) и
+  только у черновика текущей активной пары (0022, A8-0022-1: прежней — ``not_found``).
 
 Ошибки модели — подклассы ``LLMError`` (у каждой ``user_message``; отказ на резерв не уходит —
 АР-20), черновик при этом не пишется, разговор цел. Прочие отказы — ``DraftError(code)``.
@@ -61,6 +63,7 @@ DraftErrorCode = Literal[
     "quote",  # модель повторно вставила цитату из базы знаний (Б-77)
     "same",  # «другой вариант» совпал с прежним
     "owner_gone",  # владелец удалён / нет агента
+    "couple_not_active",  # пара распалась, пока шла модель: черновик не сохранён (0022)
 ]
 
 
@@ -208,8 +211,11 @@ async def generate_draft(
     embedder: Embedder | None = None,
     knowledge: KnowledgeBase | None = None,
     prompt_set: PromptSet = V0,
+    require_couple: bool = False,
 ) -> DraftResult | DraftCrisis:
-    """Новый черновик по текущему разговору владельца (``POST /drafts``)."""
+    """Новый черновик по текущему разговору владельца (``POST /drafts``). ``require_couple``
+    (API): пара распалась, пока шла модель, — черновик не сохраняется, ``couple_not_active``
+    (0022, A8-0022-1)."""
     if reply_to_id is not None and not await texts.reply_target_ok(sm, user_id, reply_to_id):
         raise DraftError("bad_reply_target")
     agent_id = await texts.own_agent_id(sm, user_id)
@@ -225,7 +231,12 @@ async def generate_draft(
     result = await _generate(
         models, built, previous=None, wish=None, prompt_set=prompt_set, log=log
     )
-    draft_id = await texts.create_draft(sm, keys, user_id, agent_id, result.text, reply_to_id)
+    try:
+        draft_id = await texts.create_draft(
+            sm, keys, user_id, agent_id, result.text, reply_to_id, require_couple=require_couple
+        )
+    except texts.NoActiveCouple:
+        raise DraftError("couple_not_active") from None
     return _result(result, draft_id, 1, reply_to_id, log)
 
 
@@ -242,7 +253,7 @@ async def regenerate_draft(
     prompt_set: PromptSet = V0,
 ) -> DraftResult | DraftCrisis:
     """«Другой вариант» (``POST /drafts/{id}/regenerate``): новая версия того же черновика."""
-    current = await texts.get_draft(sm, keys, user_id, draft_id)
+    current = await texts.get_draft(sm, keys, user_id, draft_id, True)  # текущей пары (0022)
     if current is None:
         raise DraftError("not_found")
     if current.status != "draft":

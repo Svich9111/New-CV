@@ -222,8 +222,9 @@ class _Undecryptable(Exception):
 
 class NotResendable(Exception):
     """«Отправить снова» нельзя (409 ``not_resendable``): причина остановки не сбой конвейера
-    (``safety``, ``model_refusal``, ``couple_ended``) или текст не расшифровывается (повтор снова
-    кончился бы сбоем). ``reason`` — код для журнала, без текста."""
+    (``safety``, ``model_refusal``, ``couple_ended``), текст не расшифровывается (повтор снова
+    кончился бы сбоем) или исчерпан предел повторов (``limit``, АР-58 п.7). ``reason`` — код для
+    журнала, без текста."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -259,9 +260,10 @@ async def resend(
     0022). Своё сообщение текущей пары, остановленное с ``pipeline_error``/``attempts_exhausted``,
     снова ``processing`` с тем же одобренным оригиналом — ``queued``. Уже не остановлено
     (повтор нажатия, в конвейере, доставлено) — текущее состояние без изменений. Иная причина —
-    ``NotResendable``; не своё/не текущей пары/нет — ``Gone`` (404). Оригинал — те же байты, что
-    у своего отправленного черновика (``app_send_draft`` копирует их, черновик ``sent`` не
-    меняется): не расшифровывается — откат постановки и ``NotResendable("unreadable")``.
+    ``NotResendable("reason")``; предел повторов (``RESEND_LIMIT`` 0022, АР-58 п.7) —
+    ``NotResendable("limit")``; не своё/не текущей пары/нет — ``Gone`` (404). Оригинал — те же
+    байты, что у своего отправленного черновика (``app_send_draft`` копирует их, черновик
+    ``sent`` не меняется): не расшифровывается — откат постановки и ``NotResendable("unreadable")``.
     Партнёр ничего не видит до доставки (лента получателю ``processing`` не показывает)."""
     try:
         async with user_scope(sm, user_id) as s:
@@ -282,6 +284,8 @@ async def resend(
         code = sqlstate(exc)
         if code == "FA005":
             raise NotResendable("reason") from exc
+        if code == "FA006":
+            raise NotResendable("limit") from exc  # предел повторов (АР-58 п.7)
         if code == "42501":
             raise OwnerGone from exc
         raise

@@ -515,7 +515,8 @@ async def test_partner_after_delete_keeps_own_data_and_can_pair_again(
         == (it["profile"])
     )
     draft = await texts.get_draft(sessionmaker, keys, igor.uid, life.igor_unsent_reply)
-    assert draft is not None and (draft.text, draft.status) == (it["unsent_reply"], "draft")
+    # 0022 (A8-0022-1, ТЗ §4.5 п.2): распад пары закрыл незавершённый черновик; текст на месте.
+    assert draft is not None and (draft.text, draft.status) == (it["unsent_reply"], "rejected")
     assert (
         await _su(
             engine,
@@ -540,9 +541,25 @@ async def test_partner_after_delete_keeps_own_data_and_can_pair_again(
     assert new_couple != life.couple
     current = await couples.get_current(sessionmaker, igor.uid)
     assert current is not None and current.status == "active"
-    # …и тот же черновик уходит новой партнёрше: оригинал читается.
-    msg = await texts.send_draft(sessionmaker, igor.uid, life.igor_unsent_reply, 1)
-    assert await texts.read_original(sessionmaker, keys, igor.uid, msg) == it["unsent_reply"]
+    # …но черновик прежней пары новой партнёрше не уходит (0022, A8-0022-1, ТЗ §4.5 п.2: до 0022
+    # этот путь был открыт) и в новой паре не отдаётся; новых сообщений нет.
+    with pytest.raises(DBAPIError) as ei:
+        await texts.send_draft(sessionmaker, igor.uid, life.igor_unsent_reply, 1)
+    assert _code(ei.value) == "FA003"
+    assert (
+        await texts.get_draft(
+            sessionmaker, keys, igor.uid, life.igor_unsent_reply, current_couple=True
+        )
+        is None
+    )
+    assert (
+        await _su(
+            engine,
+            "SELECT count(*) FROM partner_messages WHERE couple_id = :c",
+            c=new_couple,
+        )
+        == 0
+    )
 
 
 # --- 3. Повторное удаление, без входа, чужие роли (ТЗ §7, §9.2; АР-10, АР-23) ----------------
@@ -797,7 +814,8 @@ async def test_race_send_waits_for_delete_gets_fa003(
     res_del, res_send = await asyncio.wait_for(asyncio.gather(t_del, t_send), timeout=30)
     assert (res_del, res_send) == (None, "FA003")
     d = await texts.get_draft(sessionmaker, keys, igor.uid, draft)
-    assert d is not None and (d.status, d.text) == ("draft", f"в гонке {igor.marker}")
+    # 0022 (A8-0022-1): выход из пары внутри удаления закрыл незавершённый черновик (текст цел).
+    assert d is not None and (d.status, d.text) == ("rejected", f"в гонке {igor.marker}")
     assert (
         await _su(engine, "SELECT count(*) FROM partner_messages WHERE couple_id = :c", c=couple)
         == 0

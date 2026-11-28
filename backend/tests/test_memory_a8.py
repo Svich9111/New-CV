@@ -381,7 +381,10 @@ async def test_release_others_parks_expired_leases_and_restores(
         after = (await c.execute(text(f"SELECT {_LEASE} FROM agents WHERE id = :a"),
                                  {"a": other.agent})).one()  # fmt: skip
     assert tuple(after) == tuple(before) and after[0] == old_tok
-    # снова доступен захвату — как до парковки
+    # снова доступен захвату — как до парковки. Захват — с парковкой прочих (как у ``mine``):
+    # агент с истёкшей арендой стоит в очереди после агентов без аренды (``memory_lease_until
+    # NULLS FIRST``), и при сотне необработанных сессий прошлых тестов не попадал в пачку 100.
+    await release_others(engine, other)
     assert await claim_for(engine, other) is not None
 
 

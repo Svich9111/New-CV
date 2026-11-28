@@ -194,6 +194,51 @@ async def test_concurrent_presses_queue_once(env: Env) -> None:
     assert {o.item.status for o in outs} == {"processing"}
 
 
+async def _count(env: Env, msg: uuid.UUID) -> int:
+    async with env.engine.connect() as c:
+        n: int = (
+            await c.execute(text("SELECT resend_count FROM partner_messages WHERE id = :m"),
+                            {"m": msg})
+        ).scalar_one()  # fmt: skip
+    return n
+
+
+async def test_resend_limit_three_per_message(env: Env, caplog: pytest.LogCaptureFixture) -> None:
+    """АР-58 п.7 (ревью MINOR-3, ТЗ §10): не больше трёх «Отправить снова» на сообщение —
+    четвёртое — 409 `not_resendable`, ничего не изменено; повтор нажатия уже поставленного
+    счётчик не тратит; предел — у сообщения, другое сообщение того же автора не затронуто."""
+    caplog.set_level(logging.DEBUG)
+    anna, igor, _ = await _scene(env)
+    msg = await send(env, anna, env.mark("x"))
+    other = await send(env, anna, env.mark("y"))
+    for n in (1, 2, 3):
+        await _fail(env, msg, "pipeline_error" if n % 2 else "attempts_exhausted")
+        assert (await resend(env, anna, msg)).status_code == 202
+        assert (await resend(env, anna, msg)).status_code == 202  # повтор — без постановки
+        assert await _count(env, msg) == n
+    await _fail(env, msg)
+    before = await _row(env.engine, msg)
+    resp = await resend(env, anna, msg)
+    _error(resp, 409, "not_resendable")
+    assert "несколько раз" in resp.json()["message"]
+    assert await _row(env.engine, msg) == before
+    assert await _count(env, msg) == 3
+    assert "resend_refused reason=limit" in _app_log(caplog)
+    # Мимо API: функция БД — FA006, строка не меняется.
+    with pytest.raises(DBAPIError) as err:
+        async with user_scope(env.sm, anna.id) as s:
+            await s.execute(text("SELECT app_resend_message(:m)"), {"m": msg})
+    assert sqlstate(err.value) == "FA006"
+    assert await _row(env.engine, msg) == before
+    # Другое сообщение — своё, с нуля.
+    await _fail(env, other)
+    assert (await resend(env, anna, other)).status_code == 202
+    assert await _count(env, other) == 1
+    assert str(msg) not in {i["id"] for i in (await feed(env, igor))["items"]}
+    for label in env.marks:
+        assert label not in _app_log(caplog)
+
+
 # --------------------------------------------------------------------------- отказы
 
 

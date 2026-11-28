@@ -286,6 +286,22 @@ async def list_memory_items(
 # --- Черновик и сообщение пары (ФТ-07…ФТ-11) -------------------------------------------------
 
 
+# 0022 (A8-0022-1, ТЗ §4.5 п.2, §6.1, §9.2): черновик ``md`` не привязан к другой паре —
+# создан в текущей активной паре владельца агента ``a`` (``message_drafts.couple_id`` ставит БД
+# при создании) или вне всякой пары (NULL: владелец тогда не состоял в активной паре, в контексте
+# не было сообщений никакой пары; API такие не создаёт, незавершённые до 0022 закрыты при
+# upgrade). Общий для слоя доступа; та же проверка — в ``app_send_draft``.
+CURRENT_DRAFT_COUPLE = (
+    "(md.couple_id IS NULL OR md.couple_id = (SELECT cm.couple_id FROM couple_members cm "
+    "JOIN couples c ON c.id = cm.couple_id AND c.status = 'active' "
+    "WHERE cm.user_id = a.user_id AND cm.active))"
+)
+
+
+class NoActiveCouple(Exception):
+    """Черновик не привязался к паре: пара распалась, пока шла модель (0022, A8-0022-1)."""
+
+
 async def create_draft(
     sm: async_sessionmaker[AsyncSession],
     keys: Keyring,
@@ -293,21 +309,29 @@ async def create_draft(
     agent_id: uuid.UUID,
     body: str,
     reply_to_id: uuid.UUID | None = None,
+    *,
+    require_couple: bool = False,
 ) -> uuid.UUID:
+    """Новый черновик. Пару (``couple_id``) ставит триггер БД — текущая активная пара владельца
+    (0022). ``require_couple`` — без пары строка не сохраняется (``NoActiveCouple``, откат)."""
     row_id = uuid.uuid4()
     async with user_scope(sm, user_id) as s:
-        await s.execute(
-            text(
-                "INSERT INTO message_drafts (id, agent_id, text_enc, reply_to_id) "
-                "VALUES (:i, :a, :t, :r)"
-            ),
-            {
-                "i": row_id,
-                "a": agent_id,
-                "t": keys.seal(crypto.DRAFT_TEXT, row_id, body),
-                "r": reply_to_id,
-            },
-        )
+        couple = (
+            await s.execute(
+                text(
+                    "INSERT INTO message_drafts (id, agent_id, text_enc, reply_to_id) "
+                    "VALUES (:i, :a, :t, :r) RETURNING couple_id"
+                ),
+                {
+                    "i": row_id,
+                    "a": agent_id,
+                    "t": keys.seal(crypto.DRAFT_TEXT, row_id, body),
+                    "r": reply_to_id,
+                },
+            )
+        ).scalar_one()
+        if require_couple and couple is None:
+            raise NoActiveCouple
     return row_id
 
 
@@ -381,13 +405,15 @@ async def replace_draft_text(
     expected_version: int,
 ) -> int | None:
     """«Другой вариант» (ФТ-07): новая версия черновика только в статусе ``draft`` и только если
-    версия всё ещё ``expected_version`` (автор не правил его, пока шла модель). None — иначе."""
+    версия всё ещё ``expected_version`` (автор не правил его, пока шла модель) и черновик —
+    текущей активной пары (0022, A8-0022-1). None — иначе."""
     async with user_scope(sm, user_id) as s:
         res = await s.execute(
             text(
-                "UPDATE message_drafts SET text_enc = :t, version = version + 1, "
-                "updated_at = now() WHERE id = :d AND status = 'draft' AND version = :v "
-                "RETURNING version"
+                "UPDATE message_drafts md SET text_enc = :t, version = version + 1, "  # noqa: S608 — константы, ввода нет
+                "updated_at = now() FROM agents a WHERE md.id = :d AND a.id = md.agent_id "
+                f"AND md.status = 'draft' AND md.version = :v AND {CURRENT_DRAFT_COUPLE} "
+                "RETURNING md.version"
             ),
             {
                 "d": draft_id,
@@ -404,13 +430,18 @@ async def get_draft(
     keys: Keyring,
     user_id: uuid.UUID,
     draft_id: uuid.UUID,
+    current_couple: bool = False,
 ) -> DraftText | None:
+    """Свой черновик (RLS). ``current_couple`` — только текущей активной пары (0022,
+    A8-0022-1: «другой вариант» черновика прежней пары — как нет такого)."""
+    where = "md.id = :d" + (f" AND {CURRENT_DRAFT_COUPLE}" if current_couple else "")
     async with user_scope(sm, user_id) as s:
         row = (
             await s.execute(
                 text(
-                    "SELECT id, text_enc, version, status::text AS status, reply_to_id "
-                    "FROM message_drafts WHERE id = :d"
+                    "SELECT md.id, md.text_enc, md.version, md.status::text AS status, "  # noqa: S608 — константы, ввода нет
+                    "md.reply_to_id FROM message_drafts md JOIN agents a ON a.id = md.agent_id "
+                    f"WHERE {where}"
                 ),
                 {"d": draft_id},
             )

@@ -514,8 +514,16 @@ async def test_send_after_partner_left_is_couple_not_active(env: Env) -> None:
         "couple_not_active",
     )
     assert await partner_messages(env) == before
-    got = ok_draft(await env.client.get(f"{DRAFTS}/{d['id']}", headers=anna.headers), 200)
-    assert got["status"] == "draft"  # ничего не изменено
+    # 0022 (A8-0022-1, ТЗ §4.5 п.2): выход закрыл незавершённый черновик пары (текст на месте), и
+    # черновик распавшейся пары больше не отдаётся — 404, как чужой.
+    _error(await env.client.get(f"{DRAFTS}/{d['id']}", headers=anna.headers), 404, "not_found")
+    async with env.engine.connect() as conn:
+        status = (
+            await conn.execute(
+                text("SELECT status::text FROM message_drafts WHERE id = :d"), {"d": d["id"]}
+            )
+        ).scalar_one()
+    assert status == "rejected"
 
 
 async def test_send_blocked_draft_is_422(env: Env) -> None:

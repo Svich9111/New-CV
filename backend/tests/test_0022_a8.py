@@ -441,11 +441,6 @@ async def test_drafts_list_undecryptable_not_returned_no_id_in_log(
     assert all(m not in log for m in env.marks)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A8-0022-1: GET /drafts отдаёт незавершённый черновик прежней пары; клиент 3.4 "
-    "предлагает его как «начатый раньше» в новой паре (ТЗ §4.5 п.2)",
-)
 async def test_drafts_list_does_not_offer_previous_couple_draft(env: Env) -> None:
     """ТЗ §4.5 п.2 (обмен с прежним партнёром прекращается), §6.1/§9.2 (контекст — текущей пары):
     черновик, подготовленный агентом для Игоря и не отправленный, после выхода из пары и новой пары

@@ -482,6 +482,10 @@
           "type": "string",
           "minLength": 3
         },
+        "focus": {
+          "description": "«Ответить с агентом» (ТЗ §4.4 п.5; BACKLOG Б-8, DECISIONS АР-58): владелец просит разобрать именно это входящее; во входе агента владельца продукта — \"focus\": true у сообщения пары (dialog.v2 описывает пометку, dialog.v0 — нет). Только для incoming.",
+          "type": "boolean"
+        },
         "expected_tone": {
           "description": "Резкость 0–3 (§6.2 п.4).",
           "type": "integer",

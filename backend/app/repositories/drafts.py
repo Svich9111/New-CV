@@ -6,7 +6,12 @@
 ``FOR UPDATE`` (одновременная правка и «Отправить» не теряют друг друга: вторая видит новую
 версию или статус ``sent``). «Отправить» — только функцией БД ``app_send_draft`` (единственный
 путь сообщения к партнёру, ФТ-08; её коды FA001…FA004 и 42501 сопоставляются здесь). Тексты в
-журналы не пишутся."""
+журналы не пишутся.
+
+Черновик принадлежит паре, в которой создан (0022, A8-0022-1, ТЗ §4.5 п.2): все пути здесь
+видят только черновики текущей активной пары (``texts.CURRENT_DRAFT_COUPLE``), прежней — 404;
+«Отправить» своего черновика не текущей пары — ``CoupleNotActive`` (409 ``couple_not_active``,
+как FA003 ``app_send_draft``, которая перепроверяет пару черновика под своими блокировками)."""
 
 from __future__ import annotations
 
@@ -22,14 +27,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core import crypto
 from app.core.crypto import Keyring
 from app.db import sqlstate, user_scope
-from app.repositories.texts import open_row
+from app.repositories.texts import CURRENT_DRAFT_COUPLE, open_row
 
-_DRAFT = (
-    "SELECT md.id, md.text_enc, md.version, md.status::text AS status, md.reply_to_id "
+_OWN_DRAFT = (
+    "SELECT md.id, md.text_enc, md.version, md.status::text AS status, md.reply_to_id, "  # noqa: S608 — константы, ввода нет
+    f"COALESCE({CURRENT_DRAFT_COUPLE}, false) AS current "
     "FROM message_drafts md JOIN agents a ON a.id = md.agent_id "
     "JOIN users u ON u.id = a.user_id "
     "WHERE md.id = :d AND a.user_id = :u AND u.deleted_at IS NULL"
 )
+_DRAFT = f"{_OWN_DRAFT} AND {CURRENT_DRAFT_COUPLE}"
 _ACTIVE_COUPLE = (
     "SELECT EXISTS (SELECT 1 FROM couple_members me JOIN couples c ON c.id = me.couple_id "
     "AND c.status = 'active' JOIN couple_members other ON other.couple_id = c.id "
@@ -147,10 +154,11 @@ async def get(
 
 
 _OPEN_DRAFTS = (
-    "SELECT md.id, md.text_enc, md.version, md.status::text AS status, md.reply_to_id "
+    "SELECT md.id, md.text_enc, md.version, md.status::text AS status, md.reply_to_id "  # noqa: S608 — константы, ввода нет
     "FROM message_drafts md JOIN agents a ON a.id = md.agent_id "
     "JOIN users u ON u.id = a.user_id "
     "WHERE a.user_id = :u AND u.deleted_at IS NULL AND md.status = 'draft' "
+    f"AND {CURRENT_DRAFT_COUPLE} "
     "ORDER BY COALESCE(md.updated_at, md.created_at) DESC, md.id DESC LIMIT :n"
 )
 
@@ -158,11 +166,11 @@ _OPEN_DRAFTS = (
 async def list_open(
     sm: async_sessionmaker[AsyncSession], keys: Keyring, user_id: uuid.UUID, *, limit: int
 ) -> list[DraftRow]:
-    """Незавершённые (``draft``) черновики своего агента, последние изменённые первыми
-    (``GET /drafts?status=draft``; карточка 3.4, предложение A1 № 3, MINOR-5). RLS
-    ``drafts_select`` и явный отбор по владельцу: чужих нет. Нерасшифрованные возвращаются с
-    ``text = None`` (код — ``unavailable``): API их не показывает, как ``GET /drafts/{id}``
-    (Б-79)."""
+    """Незавершённые (``draft``) черновики своего агента в текущей активной паре, последние
+    изменённые первыми (``GET /drafts?status=draft``; карточка 3.4, предложение A1 № 3, MINOR-5;
+    A8-0022-1 — прежней пары нет). RLS ``drafts_select`` и явный отбор по владельцу: чужих нет.
+    Нерасшифрованные возвращаются с ``text = None`` (код — ``unavailable``): API их не
+    показывает, как ``GET /drafts/{id}`` (Б-79)."""
     if not 1 <= limit <= 50:
         raise ValueError("limit")
     async with user_scope(sm, user_id) as s:
@@ -232,13 +240,18 @@ async def send(
 ) -> SentMessage:
     """«Отправить» (ФТ-08): ``app_send_draft`` — оригинал (ТЗ §6.2 п.2) = текст этой версии,
     сообщение ``processing``, черновик ``sent``. Предпроверка (без блокировки — порядок блокировок
-    АР-13 задаёт функция) различает 404 / ``blocked`` / ``not_editable`` / версию; функция
-    перепроверяет всё под своими блокировками."""
+    АР-13 задаёт функция) различает 404 / черновик не текущей активной пары (``CoupleNotActive``,
+    0022) / ``blocked`` / ``not_editable`` / версию; функция перепроверяет всё под своими
+    блокировками."""
     try:
         async with user_scope(sm, user_id) as s:
-            row = (await s.execute(text(_DRAFT), {"d": draft_id, "u": user_id})).one_or_none()
+            row = (await s.execute(text(_OWN_DRAFT), {"d": draft_id, "u": user_id})).one_or_none()
             if row is None:
                 raise DraftNotFound
+            if not row.current:
+                # 0022 (A8-0022-1): черновик прежней пары или пара распалась — отправлять некому
+                # (как FA003 функции; закрытый при выходе черновик — тоже здесь).
+                raise CoupleNotActive
             if row.status == "blocked":
                 raise Blocked
             if row.status not in ("draft", "approved"):

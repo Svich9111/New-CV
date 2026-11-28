@@ -23,7 +23,8 @@
 «Отправить снова» (Б-86, 0022) — автор своего сообщения, остановленного сбоем конвейера
 (``pipeline_error``/``attempts_exhausted``): 202 и сообщение в ``processing`` (тот же одобренный
 текст); повтор нажатия — 202 с текущим состоянием без новой постановки; иная причина или текст
-не расшифровывается — 409 ``not_resendable``; чужое, не текущей пары — 404.
+не расшифровывается, предел повторов (3 на сообщение, АР-58 п.7) — 409 ``not_resendable``;
+чужое, не текущей пары — 404.
 40P01/40001 → 409 `conflict_retry` (общий обработчик, АР-24). Ответы — `no-store`."""
 
 from __future__ import annotations
@@ -219,11 +220,13 @@ async def resend(message_id: str, user_id: OnboardedUser, sm: SessionMaker, keys
         raise not_found() from exc
     except NotResendable as exc:
         logger.info("couple messages: event=resend_refused reason=%s", exc.reason)
-        raise AppError(
-            409,
-            "not_resendable",
-            "Это сообщение нельзя отправить снова — подготовьте ответ заново вместе с агентом",
-        ) from exc
+        message = (
+            "Это сообщение уже отправляли снова несколько раз — подготовьте его заново вместе "
+            "с агентом"
+            if exc.reason == "limit"
+            else "Это сообщение нельзя отправить снова — подготовьте ответ заново вместе с агентом"
+        )
+        raise AppError(409, "not_resendable", message) from exc
     except repo.OwnerGone as exc:
         raise unauthorized() from exc
     logger.info("couple messages: event=resend queued=%s", out.queued)

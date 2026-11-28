@@ -115,7 +115,11 @@ def _context(request: Any) -> OwnerContext:
         relationship=request.relationship,
         memory=tuple(request.owner_memory),
         knowledge=tuple(getattr(request, "knowledge", ())),
-        pair_messages=(PairMessage(pm.direction, pm.original),) if pm is not None else (),
+        pair_messages=(
+            (PairMessage(pm.direction, pm.original, focus=bool(getattr(pm, "focus", False))),)
+            if pm is not None
+            else ()
+        ),
     )
 
 

@@ -16,7 +16,10 @@
 `same`→`same_variant` — 422, `not_found` — 404, `not_editable` — 409, `owner_gone` — 401;
 `LLMRefusal` — 503 `llm_refusal`, прочие `LLMError` — 503 `llm_unavailable` (`message` —
 `LLMError.user_message`); нет активной пары — 409 `couple_not_active` (создание — до вызова
-модели; отправка — FA003). 402 до этапа 4 не отдаётся. Требуется онбординг (403). Ответы с
+модели и при записи черновика, если пара распалась, пока шла модель; отправка — FA003). Все
+пути `/drafts*` видят только черновики текущей активной пары (0022, A8-0022-1, ТЗ §4.5 п.2):
+черновик прежней пары — 404, как чужой; при выходе из пары незавершённые черновики закрываются
+(`app_leave_couple`). 402 до этапа 4 не отдаётся. Требуется онбординг (403). Ответы с
 текстом — `no-store`. В журнал — только событие и код, без текстов и id."""
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ _DRAFT_ERRORS: dict[str, tuple[int, str, str]] = {
     "same": (422, "same_variant", "Другой вариант не получился — попробуйте уточнить пожелание"),
     "not_found": (404, "not_found", "Не найдено"),
     "not_editable": (409, "not_editable", "Этот черновик уже нельзя изменить"),
+    "couple_not_active": (409, "couple_not_active", "Пара не активна — отправить сообщение некому"),
 }
 
 
@@ -207,6 +211,7 @@ async def create_draft(
             embedder=rt.embedder,
             knowledge=rt.knowledge,
             prompt_set=rt.prompt_set,
+            require_couple=True,
         )
     except (DraftError, LLMError) as exc:
         err = _map_errors(exc)

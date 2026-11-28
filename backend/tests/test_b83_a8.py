@@ -100,10 +100,12 @@ async def _messages_digest(engine: AsyncEngine) -> tuple[int, str]:
         row = (
             await c.execute(
                 text(
-                    # 0021 добавила колонку набора признаков кризиса, 0022 — время «Отправить
-                    # снова»: обе вне 0015/0016, их нет на 0015; сравниваются все прочие колонки.
+                    # 0021 добавила колонку набора признаков кризиса, 0022 — время и число
+                    # «Отправить снова»: все вне 0015/0016, их нет на 0015; сравниваются все
+                    # прочие колонки.
                     "SELECT count(*), coalesce(md5(string_agg("
-                    "(to_jsonb(t) - 'withheld_crisis_types' - 'resent_at')::text, '|' "
+                    "(to_jsonb(t) - 'withheld_crisis_types' - 'resent_at' - 'resend_count')::text, "
+                    "'|' "
                     "ORDER BY id)), '') "
                     "FROM partner_messages t"
                 )
