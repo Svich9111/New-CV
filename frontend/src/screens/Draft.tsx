@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, isRetryable } from "../api/client";
-import { DRAFT_MAX, WISH_MAX, charCount, clipChars, type CrisisView, type DraftResult } from "../api/couple";
+import { DRAFT_MAX, WISH_MAX, charCount, clipChars, pickOpenDraft, type CrisisView, type DraftResult } from "../api/couple";
 import { errorText, type Op } from "../api/messages";
 import type { Draft as DraftData } from "../api/types";
 import { useApp } from "../app/store";
@@ -49,21 +49,39 @@ const HELP_CODES = new Set(["llm_refusal", "blocked_by_safety"]);
 /** Черновик из памяти сессии, если он подходит к этому экрану (тот же ответ и ещё не отправлен). */
 function reusable(couple: CoupleSession, replyTo: string | null): DraftMemory | null {
   const d = couple.draft;
-  if (!d || d.draft.status !== "draft") return null;
+  if (!d || d.draft.status !== "draft" || couple.closedDrafts.has(d.draft.id)) return null;
   return (d.draft.reply_to_id ?? null) === replyTo ? d : null;
 }
 
+/** Итог открытия экрана: черновик, найденный среди незавершённых (`resumed`), новый черновик или кризис. */
+type Opened = DraftResult & { resumed?: boolean };
+
 /**
- * `POST /drafts` — один на открытие экрана (повторный запуск эффекта ждёт тот же запрос).
+ * Открытие экрана без подходящего черновика в памяти сессии — один запрос на открытие (повторный запуск эффекта ждёт
+ * тот же). Сначала `GET /drafts?status=draft` (АР-58 п.3, MINOR-5): незавершённый черновик с тем же `replyTo` (для
+ * нового сообщения — без него) показывается вместо нового; из нескольких — последний изменённый (`pickOpenDraft`).
+ * Нет такого или список не получен — `POST /drafts`, как раньше (§10: сбой списка не мешает подготовить сообщение).
+ * Ни то ни другое ничего не отправляет партнёру.
  *
- * Ответ запоминается в сессии, только если запрос ещё текущий: человек мог уйти и открыть черновик для другого
+ * Итог запоминается в сессии, только если запрос ещё текущий: человек мог уйти и открыть черновик для другого
  * ответа (`replyTo`), и тогда `couple.creating` уже указывает на новый запрос. Опоздавший ответ прежнего запроса
  * память сессии не трогает — иначе он подменил бы показанный черновик (ревью 3.4 BLOCKER-1, A8-3.4-2). Такой
- * черновик остаётся на сервере в статусе `draft` без доступа с экрана (до `GET /drafts`, предложение A1 № 3).
+ * черновик остаётся на сервере в статусе `draft` — его найдёт следующее открытие экрана с тем же `replyTo`.
  */
-function create(couple: CoupleSession, api: ReturnType<typeof useApp>["api"], replyTo: string | null): Promise<DraftResult> {
+async function openOrCreate(api: ReturnType<typeof useApp>["api"], couple: CoupleSession, replyTo: string | null): Promise<Opened> {
+  let found = null;
+  try {
+    found = pickOpenDraft(await api.draftList(), replyTo, couple.closedDrafts);
+  } catch {
+    found = null;
+  }
+  if (found) return { kind: "draft", draft: found, resumed: true };
+  return api.draftCreate(replyTo);
+}
+
+function create(couple: CoupleSession, api: ReturnType<typeof useApp>["api"], replyTo: string | null): Promise<Opened> {
   if (couple.creating && couple.creating.replyTo === replyTo) return couple.creating.promise;
-  const promise = api.draftCreate(replyTo).then(
+  const promise: Promise<Opened> = openOrCreate(api, couple, replyTo).then(
     (r) => {
       const current = couple.creating?.promise === promise;
       if (current) couple.creating = null;
@@ -150,9 +168,10 @@ export function Draft({ replyTo }: { replyTo: string | null }) {
         // На экране — черновик **этого** запроса (а не то, что сейчас лежит в памяти сессии).
         const m = couple.draft?.draft.id === r.draft.id ? couple.draft : { draft: r.draft, text: r.draft.text, lostEdit: null };
         if (couple.draft === null) couple.setDraft(m);
+        if (r.resumed) resumed.current = true;
         setMemory(m);
         setPhase({ kind: "ready" });
-        setLive(`Черновик готов: ${r.draft.text}`);
+        setLive(r.resumed ? `Это черновик, который ты начал(а) раньше: ${r.draft.text}` : `Черновик готов: ${r.draft.text}`);
       },
       (e: unknown) => {
         if (!current) return;
@@ -311,6 +330,8 @@ export function Draft({ replyTo }: { replyTo: string | null }) {
       const r = await api.draftRegenerate(mine.draft.id, wish.trim() ? wish.trim() : undefined);
       if (r.kind === "crisis") {
         // Прежний черновик сервер не изменил, но на экране его больше нет: при кризисе отправлять нечего (§9.3).
+        // Возврат к черновику (`GET /drafts`) его в этой сессии тоже не предлагает.
+        couple.closedDrafts.add(mine.draft.id);
         remember(mine.draft.id, null);
         if (alive.current) {
           setPhase({ kind: "crisis", view: r });

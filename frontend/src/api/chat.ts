@@ -29,6 +29,8 @@ const idOrNull = (v: unknown): boolean => v === null || nonEmpty(v);
  * `ChatMessage`: id, автор из перечня, текст или отметка недоступности, время создания — дата-время RFC 3339 (Б-99);
  * связь реплик (АР-51): `client_message_id`, `reply_to` — непустая строка или `null`, `crisis` — булево, все три
  * обязательны. По контракту ключ бывает только у реплики владельца, связь и кризисный флаг — только у ответа агента.
+ * `about_message_id` (АР-58, «Ответить с агентом») — непустая строка, `null` или нет поля; не `null` — только у реплики
+ * владельца.
  */
 export function isChatMessage(v: unknown): v is ChatMessage {
   if (
@@ -40,12 +42,15 @@ export function isChatMessage(v: unknown): v is ChatMessage {
       isDateTime(v.created_at) &&
       idOrNull(v.client_message_id) &&
       idOrNull(v.reply_to) &&
-      typeof v.crisis === "boolean"
+      typeof v.crisis === "boolean" &&
+      (v.about_message_id === undefined || idOrNull(v.about_message_id))
     )
   ) {
     return false;
   }
-  return v.author === "owner" ? v.reply_to === null && v.crisis === false : v.client_message_id === null;
+  return v.author === "owner"
+    ? v.reply_to === null && v.crisis === false
+    : v.client_message_id === null && (v.about_message_id ?? null) === null;
 }
 
 /** Страница истории: `items` — массив `ChatMessage`, `next_cursor` — непустая строка или `null`. */

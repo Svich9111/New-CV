@@ -1,5 +1,14 @@
 import { BadEvent, SseParser, isChatHistory, parseEvent, type AcceptedEvent, type CrisisEvent, type RawEvent } from "./chat";
-import { isCoupleFeed, isDraft, isMessageOriginal, isPartnerMessage, parseDraftOutcome, type DraftResult } from "./couple";
+import {
+  DRAFT_LIST_LIMIT,
+  isCoupleFeed,
+  isDraft,
+  isDraftList,
+  isMessageOriginal,
+  isPartnerMessage,
+  parseDraftOutcome,
+  type DraftResult,
+} from "./couple";
 import { isDateTime } from "./datetime";
 import { isMemoryList } from "./memory";
 import { errorText, type Op } from "./messages";
@@ -93,6 +102,11 @@ export interface ChatSendOptions {
   clientMessageId?: string;
   /** Реплика владельца принята (`accepted`): её id — для сверки по id, а не по тексту. */
   onAccepted?(a: AcceptedEvent): void;
+  /**
+   * «Ответить с агентом» (Б-8, Б-30, АР-58): id входящего, о котором реплика. Повтор по ключу — с тем же id (иначе
+   * 422 `validation_error`); `null`/нет — реплика ни к какому входящему не привязана, поле в тело не попадает.
+   */
+  aboutMessageId?: string | null;
 }
 
 interface RequestOptions {
@@ -370,6 +384,18 @@ export class Api {
     return result as unknown as DraftResult;
   }
 
+  /**
+   * Свои незавершённые черновики (`GET /drafts?status=draft`, АР-58 п.3) — от последних изменённых к старым. Возврат к
+   * черновику после перезапуска приложения (карточка 3.4, MINOR-5). Только читает: ничего не создаёт и не отправляет.
+   * Каждая запись — `Draft` в статусе `draft`, иначе весь ответ — `bad_response`.
+   */
+  draftList(limit = DRAFT_LIST_LIMIT): Promise<Draft[]> {
+    return this.call<{ items: Draft[] }>("GET", `/drafts?status=draft&limit=${limit}`, {
+      op: "draftList",
+      check: (data) => isDraftList(data),
+    }).then((r) => r.items);
+  }
+
   /** Свой черновик (`GET /drafts/{id}`) — перечитать после 409 `version_conflict`. */
   draftGet(id: string): Promise<Draft> {
     return this.call<Draft>("GET", `/drafts/${encodeURIComponent(id)}`, { op: "draftGet", check: isDraft });
@@ -443,6 +469,19 @@ export class Api {
     return r.text;
   }
 
+  /**
+   * «Отправить снова» (`POST /couple/messages/{id}/resend`, Б-86, АР-58 п.2): тот же одобренный текст своего
+   * сообщения, остановленного сбоем конвейера (`pipeline_error`/`attempts_exhausted`), снова в конвейер. Без тела.
+   * 202 — своё сообщение в текущем состоянии (`processing`; повтор нажатия — без новой постановки). Вызывает только
+   * кнопка «Отправить снова» в ленте по нажатию автора (ТЗ §2 п.2).
+   */
+  messageResend(id: string): Promise<PartnerMessage> {
+    return this.call<PartnerMessage>("POST", `/couple/messages/${encodeURIComponent(id)}/resend`, {
+      op: "messageResend",
+      check: (data, status) => status === 202 && isPartnerMessage(data) && data.direction === "outgoing" && data.id.toLowerCase() === id.toLowerCase(),
+    });
+  }
+
   /** Отметить полученное прочитанным (`POST /couple/messages/{id}/read`): 204, повтор — тоже 204. */
   async messageRead(id: string): Promise<void> {
     await this.call<undefined>("POST", `/couple/messages/${encodeURIComponent(id)}/read`, {
@@ -465,6 +504,7 @@ export class Api {
    */
   async chatSend(text: string, opts: ChatSendOptions): Promise<ChatOutcome> {
     const body: ChatSendRequest = opts.clientMessageId ? { text, client_message_id: opts.clientMessageId } : { text };
+    if (opts.aboutMessageId) body.about_message_id = opts.aboutMessageId;
     const open = async () => {
       try {
         return await this.openStream("/chat/messages", body, opts.signal);

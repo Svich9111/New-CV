@@ -122,8 +122,16 @@ function Session({
   const [pendingAccept, setPendingAccept] = useState<PendingAccept | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [onboardingDraft, setOnboardingDraft] = useState<OnboardingDraft | null>(null);
-  const [chat] = useState(() => new ChatSession(api));
   const [couple] = useState(() => new CoupleSession());
+  // 422 `bad_reply_target` на реплике чата (АР-58): входящее недоступно — режим ответа на него снимается.
+  const [chat] = useState(
+    () =>
+      new ChatSession(api, {
+        onReplyTargetGone: (id) => {
+          if (couple.reply?.id === id) couple.setReply(null);
+        },
+      }),
+  );
   useEffect(() => {
     chat.open();
     return () => chat.close();

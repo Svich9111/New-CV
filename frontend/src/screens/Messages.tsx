@@ -34,7 +34,7 @@ export const INCOMING_STATUS: Partial<Record<PartnerMessage["status"], string>> 
 export const UNAVAILABLE = "Текст недоступен: его не удалось расшифровать.";
 
 const plain = (t: ExportText): string | null => (typeof t === "string" ? t : null);
-const errText = (e: unknown, op: "coupleMessages" | "messageOriginal") =>
+const errText = (e: unknown, op: "coupleMessages" | "messageOriginal" | "messageResend") =>
   e instanceof ApiError ? e.message : errorText("internal", undefined, undefined, op);
 
 /** Почему не доставлено — подпись для автора по причине (АР-44, Б-86). */
@@ -45,9 +45,9 @@ function withheldText(reason: PartnerMessage["withheld_reason"]): string {
     case "model_refusal":
       return "Не доставлено: сервис не смог обработать это сообщение. Партнёр его не получил. Твой текст сохранён здесь.";
     case "pipeline_error":
-      return "Не доставлено: сбой при обработке. Партнёр его не получил. Твой текст сохранён здесь — можно подготовить сообщение заново.";
+      return "Не доставлено: сбой при обработке. Партнёр его не получил. Твой текст сохранён здесь — его можно отправить снова.";
     case "attempts_exhausted":
-      return "Не доставлено: сервис не успел обработать сообщение. Партнёр его не получил. Твой текст сохранён здесь — можно подготовить сообщение заново.";
+      return "Не доставлено: сервис не успел обработать сообщение. Партнёр его не получил. Твой текст сохранён здесь — его можно отправить снова.";
     case "couple_ended":
       return "Не доставлено: пара больше не активна.";
     default:
@@ -97,7 +97,27 @@ function markRead(couple: CoupleSession, api: ReturnType<typeof useApp>["api"], 
   );
 }
 
-function Outgoing({ m, contacts, onHelp, onChat }: { m: PartnerMessage; contacts: HelpContact[] | null; onHelp: () => void; onChat: () => void }) {
+/** «Отправить снова» под своим сообщением: идёт запрос или его итог (ошибка — подписью, `role="alert"`). */
+type ResendState = { busy: boolean; error?: string; notResendable?: boolean };
+
+/** Причины, при которых сервер повторяет тот же одобренный текст (Б-86, АР-58 п.2). */
+const RESENDABLE: ReadonlySet<string> = new Set(["pipeline_error", "attempts_exhausted"]);
+
+function Outgoing({
+  m,
+  contacts,
+  resend,
+  onHelp,
+  onChat,
+  onResend,
+}: {
+  m: PartnerMessage;
+  contacts: HelpContact[] | null;
+  resend: ResendState | undefined;
+  onHelp: () => void;
+  onChat: () => void;
+  onResend: () => void;
+}) {
   const text = plain(m.text);
   const reason = m.status === "withheld" ? (m.withheld_reason ?? null) : null;
   // Набор блоков сервера по всем признакам (АР-57), иначе — консервативный по главному типу (`src/couple/crisis.ts`).
@@ -136,12 +156,35 @@ function Outgoing({ m, contacts, onHelp, onChat }: { m: PartnerMessage; contacts
               </button>
             </section>
           )}
-          {reason === "model_refusal" && <HelpLine onHelp={onHelp} />}
-          {(reason === "pipeline_error" || reason === "attempts_exhausted") && (
-            // «Отправить снова» тот же текст контракт не позволяет (Б-86, АР-56) — подготовить заново через чат.
-            <button type="button" className="btn btn--ghost" onClick={onChat}>
-              Подготовить заново
-            </button>
+          {reason === "model_refusal" && (
+            // Повтор того же текста не поможет (контракт `withheld_reason`, Б-86): помощь и путь через чат.
+            <>
+              <HelpLine onHelp={onHelp} />
+              <button type="button" className="btn btn--ghost" onClick={onChat}>
+                Подготовить заново
+              </button>
+            </>
+          )}
+          {reason !== null && RESENDABLE.has(reason) && (
+            <>
+              {resend?.error && <Notice kind="error">{resend.error}</Notice>}
+              {resend?.notResendable ? (
+                <button type="button" className="btn btn--ghost" onClick={onChat}>
+                  Подготовить заново
+                </button>
+              ) : (
+                // Тот же одобренный текст снова в конвейер — только по нажатию автора (ТЗ §2 п.2).
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={resend?.busy}
+                  aria-busy={resend?.busy || undefined}
+                  onClick={onResend}
+                >
+                  {resend?.busy ? "Отправляем снова…" : "Отправить снова"}
+                </button>
+              )}
+            </>
           )}
         </div>
       )}
@@ -240,10 +283,17 @@ export function Messages() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [older, setOlder] = useState<{ loading: boolean; error: string | null }>({ loading: false, error: null });
   const [restarted, setRestarted] = useState(false);
+  /** «Отправить снова» ответило 404: сообщения больше нет в ленте — пояснение над обновлённой лентой. */
+  const [gone, setGone] = useState<string | null>(null);
   const [contacts, setContacts] = useState<HelpContact[] | null>(null);
   const [originals, setOriginals] = useState<Record<string, { open: boolean; loading: boolean; error?: string }>>({});
   /** Нерасшифрованные оригиналы — только на время экрана (в кеш сессии не попадают). */
   const [originalText, setOriginalText] = useState<Record<string, ExportText>>({});
+  const [resends, setResends] = useState<Record<string, ResendState>>({});
+  /** «Отправить снова», которые идут сейчас: второе нажатие (двойное касание) не шлёт второй запрос. */
+  const resending = useRef(new Set<string>());
+  /** Итог «Отправить снова» для экранного диктора и при 404 (лента обновлена). */
+  const [resendLive, setResendLive] = useState("");
   const alive = useRef(true);
   const partner = me.partner_name ?? "партнёр";
 
@@ -340,6 +390,52 @@ export function Messages() {
     }
   };
 
+  /**
+   * «Отправить снова» (Б-86): тот же одобренный текст снова в конвейер. Только по нажатию; пока запрос идёт, повторное
+   * нажатие ничего не шлёт. 202 — статус из ответа («Обрабатывается»); 409 `not_resendable` — подпись и «Подготовить
+   * заново»; 404 — сообщения больше нет в ленте: лента загружается заново; прочие ошибки — подпись, кнопка остаётся
+   * (повтор безопасен: сервер ставит сообщение один раз).
+   */
+  const resend = async (m: PartnerMessage) => {
+    if (resending.current.has(m.id)) return;
+    resending.current.add(m.id);
+    tg.impact("light");
+    setResends((r) => ({ ...r, [m.id]: { busy: true } }));
+    setResendLive("Отправляем снова…");
+    try {
+      const fresh = await api.messageResend(m.id);
+      if (!alive.current) return;
+      tg.notify("success");
+      setItems((prev) => prev.map((x) => (x.id === m.id ? fresh : x)));
+      setResends((r) => {
+        const next = { ...r };
+        delete next[m.id];
+        return next;
+      });
+      setResendLive(`Сообщение снова отправлено: ${OUTGOING_STATUS[fresh.status]}.`);
+    } catch (e) {
+      if (!alive.current) return;
+      tg.notify("error");
+      const text = errText(e, "messageResend");
+      if (e instanceof ApiError && e.status === 404) {
+        setResends((r) => {
+          const next = { ...r };
+          delete next[m.id];
+          return next;
+        });
+        setResendLive(text);
+        setGone(text);
+        first();
+        return;
+      }
+      const notResendable = e instanceof ApiError && e.code === "not_resendable";
+      setResends((r) => ({ ...r, [m.id]: { busy: false, error: text, notResendable } }));
+      setResendLive("");
+    } finally {
+      resending.current.delete(m.id);
+    }
+  };
+
   const reply = (m: PartnerMessage) => {
     tg.impact("light");
     couple.setReply({ id: m.id, sentAt: m.sent_at });
@@ -370,6 +466,7 @@ export function Messages() {
           </button>
         </>
       )}
+      {gone && load.kind === "ready" && <Notice>{gone}</Notice>}
       {restarted && load.kind === "ready" && (
         <p className="small muted" role="status">
           Ленту пришлось загрузить заново — более ранние сообщения можно открыть снова.
@@ -419,8 +516,10 @@ export function Messages() {
                 key={m.id}
                 m={m}
                 contacts={contacts}
+                resend={resends[m.id]}
                 onHelp={() => push({ name: "help" })}
                 onChat={() => push({ name: "chat" })}
+                onResend={() => void resend(m)}
               />
             ) : (
               <Incoming
@@ -441,6 +540,9 @@ export function Messages() {
           )}
         </ol>
       )}
+      <div className="visually-hidden" role="status" aria-live="polite" data-resend-live>
+        {resendLive}
+      </div>
     </section>
   );
 }

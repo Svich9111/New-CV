@@ -183,11 +183,12 @@ export class FakeServer {
     if (!this.me.onboarding_completed) return json(403, err("onboarding_required", "Сначала завершите знакомство с сервисом"));
     if (method === "GET" && path === "/chat/messages") return this.chatHistory(url.searchParams);
     if (method === "POST" && path === "/chat/messages") return this.chatPost(body, signal);
-    if (path === "/drafts" || path.startsWith("/drafts/")) return this.drafts(method, path, body);
+    if (path === "/drafts" || path.startsWith("/drafts/")) return this.drafts(method, path, body, url.searchParams);
     if (method === "GET" && path === "/couple/messages") return this.feedPage(url.searchParams);
-    const cm = path.match(/^\/couple\/messages\/([^/]+)\/(original|read)$/);
+    const cm = path.match(/^\/couple\/messages\/([^/]+)\/(original|read|resend)$/);
     if (cm && method === "GET" && cm[2] === "original") return this.original(decodeURIComponent(cm[1]));
     if (cm && method === "POST" && cm[2] === "read") return this.markRead(decodeURIComponent(cm[1]));
+    if (cm && method === "POST" && cm[2] === "resend") return this.resend(decodeURIComponent(cm[1]), body);
     if (method === "GET" && path === "/couple") return this.couple ? json(200, this.couple) : json(404, err("not_found", "Не найдено"));
     if (method === "POST" && path === "/couple") {
       if (this.couple) return json(409, err("already_in_couple", "У вас уже есть пара"));
@@ -308,7 +309,7 @@ export class FakeServer {
     author: ChatMessage["author"],
     text: ChatMessage["text"],
     id?: string,
-    extra: Partial<Pick<ChatMessage, "client_message_id" | "reply_to" | "crisis">> = {},
+    extra: Partial<Pick<ChatMessage, "client_message_id" | "reply_to" | "crisis" | "about_message_id">> = {},
   ): ChatMessage {
     const seq = ++this.chatSeq;
     const m: ChatMessage = {
@@ -319,6 +320,8 @@ export class FakeServer {
       client_message_id: null,
       reply_to: null,
       crisis: false,
+      // Сервер отдаёт поле всегда (АР-58): null — реплика ни к какому входящему не привязана, и у ответов агента.
+      about_message_id: null,
       ...extra,
     };
     this.chat.push(m);
@@ -391,22 +394,29 @@ export class FakeServer {
   /**
    * `POST /chat/messages` по контракту АР-32 и АР-51. Без ключа — каждая попытка новая реплика, события
    * `accepted` нет. С ключом: реплики нет — сохраняется с ключом, поток с `accepted` (`replayed: false`);
-   * под ключом другой текст — 422; ответ готовится (аренда) — 409; ответ сохранён — поток из сохранённого ответа
-   * без сценария; реплика без ответа — ответ на неё по следующему сценарию (`replayed: true`).
+   * под ключом другой текст или другое входящее (`about_message_id`, АР-58) — 422 `validation_error`; ответ готовится
+   * (аренда) — 409; ответ сохранён — поток из сохранённого ответа без сценария; реплика без ответа — ответ на неё по
+   * следующему сценарию (`replayed: true`). Новая реплика с входящим, не доставленным «мне» в текущей паре, — 422
+   * `bad_reply_target` до сохранения; повтор сохранённой входящее не перепроверяет.
    */
   private chatPost(body: unknown, signal: AbortSignal | null): Response {
-    const b = body as { text?: unknown; client_message_id?: unknown };
-    const extraKeys = Object.keys(b ?? {}).filter((k) => k !== "text" && k !== "client_message_id");
+    const b = body as { text?: unknown; client_message_id?: unknown; about_message_id?: unknown };
+    const extraKeys = Object.keys(b ?? {}).filter((k) => k !== "text" && k !== "client_message_id" && k !== "about_message_id");
     const cmidOk = b?.client_message_id === undefined || b.client_message_id === null || (typeof b.client_message_id === "string" && UUID.test(b.client_message_id));
-    if (typeof b?.text !== "string" || b.text.trim().length === 0 || b.text.length > 4000 || extraKeys.length > 0 || !cmidOk) {
+    const aboutOk = b?.about_message_id === undefined || b.about_message_id === null || (typeof b.about_message_id === "string" && UUID.test(b.about_message_id));
+    if (typeof b?.text !== "string" || b.text.trim().length === 0 || b.text.length > 4000 || extraKeys.length > 0 || !cmidOk || !aboutOk) {
       return json(422, err("validation_error", "Проверьте данные"));
     }
     const text = b.text;
     const cmid = typeof b.client_message_id === "string" ? b.client_message_id : null;
+    const about = typeof b.about_message_id === "string" ? b.about_message_id.toLowerCase() : null;
     let owner = cmid ? this.ownerByKey(cmid) : undefined;
     const replayed = owner !== undefined;
+    if (!owner && about !== null && !(this.coupleActive && this.replyTarget(about))) {
+      return json(422, err("bad_reply_target", "Ответить можно только на полученное сообщение"));
+    }
     if (owner) {
-      if (owner.text !== text) return json(422, err("validation_error", "Проверьте данные"));
+      if (owner.text !== text || (owner.about_message_id ?? null) !== about) return json(422, err("validation_error", "Проверьте данные"));
       const lease = this.leases.get(owner.id);
       if (lease !== undefined) {
         if (lease > 0) {
@@ -419,7 +429,8 @@ export class FakeServer {
       if (saved) return this.stream(replay(saved), signal, owner, { cmid: cmid!, replayed: true });
     }
     const r = this.chatReplies.shift() ?? { steps: [delta("Слышу "), delta("тебя."), done()] };
-    const saveOwner = (): ChatMessage => owner ?? (owner = this.addChat("owner", text, undefined, { client_message_id: cmid }));
+    const saveOwner = (): ChatMessage =>
+      owner ?? (owner = this.addChat("owner", text, undefined, { client_message_id: cmid, about_message_id: about }));
     if (r.dropResponse) {
       // Сервер сохранил реплику, а ответ до клиента не дошёл (обрыв связи до заголовков).
       const o = saveOwner();
@@ -552,6 +563,12 @@ export class FakeServer {
   /** Сценарии ответов `POST /drafts` и `regenerate` по очереди; без сценария — выдуманный текст черновика. */
   draftReplies: DraftReply[] = [];
   private draftSeq = 0;
+  /** Порядок изменения черновиков (создание, правка, «другой вариант») — для `GET /drafts` (последние первыми). */
+  private draftTouched = new Map<string, number>();
+  private touchSeq = 0;
+  private touch(id: string): void {
+    this.draftTouched.set(id, ++this.touchSeq);
+  }
 
   /** Следующий ответ модели на черновик или «другой вариант». */
   draftReply(r: DraftReply): this {
@@ -577,10 +594,11 @@ export class FakeServer {
       ...d,
     };
     this.draftRows.set(draft.id, draft);
+    this.touch(draft.id);
     return draft;
   }
 
-  private drafts(method: string, path: string, body: unknown): Response {
+  private drafts(method: string, path: string, body: unknown, q: URLSearchParams): Response {
     const noStore = { "Cache-Control": "no-store" };
     const m = path.match(/^\/drafts(?:\/([^/]+))?(?:\/(regenerate|reject|send))?$/);
     if (!m) return json(404, err("not_found", "Не найдено"));
@@ -589,6 +607,16 @@ export class FakeServer {
     const b = (body ?? {}) as Record<string, unknown>;
     const keysOnly = (...allowed: string[]) => Object.keys(b).every((k) => allowed.includes(k));
 
+    if (id === null && method === "GET") {
+      // Свои незавершённые (АР-58 п.3): `status` обязателен и только `draft`, `limit` 1–50 (20), последние изменённые первыми.
+      const limit = Number(q.get("limit") ?? 20);
+      if (q.get("status") !== "draft" || !Number.isInteger(limit) || limit < 1 || limit > 50) return json(422, err("validation_error", "Проверьте данные"));
+      const items = [...this.draftRows.values()]
+        .filter((d) => d.status === "draft")
+        .sort((a, b) => (this.draftTouched.get(b.id) ?? 0) - (this.draftTouched.get(a.id) ?? 0))
+        .slice(0, limit);
+      return json(200, { items }, noStore);
+    }
     if (id === null) {
       if (method !== "POST") return json(404, err("not_found", "Не найдено"));
       if (!keysOnly("reply_to_id") || !(b.reply_to_id === undefined || b.reply_to_id === null || (typeof b.reply_to_id === "string" && UUID.test(b.reply_to_id))))
@@ -618,6 +646,7 @@ export class FakeServer {
       if (v !== row.version) return json(409, err("version_conflict", "Черновик изменился — проверьте текст ещё раз"));
       const next: Draft = { ...row, text: b.text, version: row.version + 1 };
       this.draftRows.set(id, next);
+      this.touch(id);
       return json(200, next, noStore);
     }
 
@@ -636,6 +665,7 @@ export class FakeServer {
       if (text === row.text) return json(422, err("same_variant", "Другой вариант не получился — попробуйте уточнить пожелание"));
       const next: Draft = { ...row, text, version: row.version + 1 };
       this.draftRows.set(id, next);
+      this.touch(id);
       return json(200, next, noStore);
     }
 
@@ -798,6 +828,27 @@ export class FakeServer {
     // Получателю — с фиксацией первого просмотра; нерасшифрованный текст просмотром не считается; автору — без фиксации.
     if (r.author === "partner" && typeof r.original === "string" && r.originalViewedAt === null) r.originalViewedAt = "2026-11-26T12:00:00Z";
     return json(200, { text: r.original }, { "Cache-Control": "no-store" });
+  }
+
+  /** Сколько раз сообщение поставлено в конвейер заново («Отправить снова», Б-86). */
+  resent = new Map<string, number>();
+
+  /**
+   * `POST /couple/messages/{id}/resend` (АР-58 п.2): своё `withheld` с `pipeline_error`/`attempts_exhausted` → `processing`
+   * с тем же оригиналом (причина снята); уже не `withheld` — 202 с текущим состоянием без постановки; другие причины —
+   * 409 `not_resendable`; не своё / не в ленте текущей пары / нет — 404. Тела нет.
+   */
+  private resend(id: string, body: unknown): Response {
+    if (body !== undefined) return json(422, err("validation_error", "Проверьте данные"));
+    const r = this.feed.find((f) => f.id === id.toLowerCase());
+    if (!r || r.author !== "me" || !this.visible(r)) return json(404, err("not_found", "Не найдено"));
+    const noStore = { "Cache-Control": "no-store" };
+    if (r.status !== "withheld") return json(202, this.view(r), noStore);
+    if (r.withheld_reason !== "pipeline_error" && r.withheld_reason !== "attempts_exhausted")
+      return json(409, err("not_resendable", "Это сообщение нельзя отправить снова — подготовьте ответ заново вместе с агентом"));
+    Object.assign(r, { status: "processing", withheld_reason: null, withheld_crisis: null, withheld_crisis_blocks: null });
+    this.resent.set(r.id, (this.resent.get(r.id) ?? 0) + 1);
+    return json(202, this.view(r), noStore);
   }
 
   private markRead(id: string): Response {

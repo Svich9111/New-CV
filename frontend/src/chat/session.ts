@@ -12,6 +12,13 @@
  * страницу истории и ищет свою реплику по ключу, а ответ на неё — по `reply_to`, а не по тексту: одинаковые
  * реплики подряд — разные реплики, реплика с другого устройства не принимается за свою. Двойное нажатие
  * «Отправить» не создаёт второй реплики: пока ответ идёт, новая не уходит.
+ *
+ * «Ответить с агентом» (Б-8, Б-30, АР-58). Реплика, отправленная в режиме ответа на конкретное входящее, несёт его id
+ * (`about_message_id`); id берётся в момент отправки из контекста ответа экрана, поэтому другое входящее — другой id,
+ * выход из режима — без id. Повтор реплики (по тому же ключу) — всегда с тем id, с которым она ушла впервые, даже если
+ * режим ответа с тех пор сменился: под ключом сервер хранит реплику вместе с входящим. 422 `bad_reply_target`
+ * (входящее больше не доставлено владельцу текущей пары) — реплика не сохранена: пузырь остаётся с подписью и
+ * «Отправить ещё раз» (уйдёт как обычная, с новым ключом), режим ответа снимается (`onReplyTargetGone`).
  */
 import { ApiError, type Api, type ChatOutcome } from "../api/client";
 import type { AcceptedEvent } from "../api/chat";
@@ -87,6 +94,8 @@ export interface ChatItem {
   cmid?: string | null;
   /** У ответа агента — id реплики владельца, на которую он отвечает (`reply_to`). */
   replyTo?: string | null;
+  /** У реплики владельца — id входящего, о котором она («Ответить с агентом», `about_message_id`); иначе `null`. */
+  about?: string | null;
 }
 
 export type Phase = "idle" | "waiting" | "streaming" | "checking";
@@ -125,6 +134,11 @@ export interface ChatSessionOptions {
   replyWaitMs?: readonly number[];
   /** Часы для окна лимита (по умолчанию — `Date.now`). */
   now?: () => number;
+  /**
+   * Сервер не принял входящее реплики (422 `bad_reply_target`): экран снимает режим ответа на него, если он ещё
+   * включён на это же сообщение.
+   */
+  onReplyTargetGone?: (id: string) => void;
 }
 
 /**
@@ -167,6 +181,7 @@ const fromServer = (m: ChatMessage): ChatItem => ({
   text: textOf(m),
   cmid: m.client_message_id,
   replyTo: m.reply_to,
+  about: m.author === "owner" ? (m.about_message_id ?? null) : null,
 });
 /** Страница истории приходит от новых к старым; на экране — от старых к новым. */
 const chronological = (page: ChatHistory): ChatMessage[] => [...page.items].reverse();
@@ -207,6 +222,18 @@ export function visibleItems(items: ChatItem[]): ChatItem[] {
 }
 
 /**
+ * Входящее последней своей реплики, сохранённой на сервере (`about_message_id`; `null` — обычная реплика или своих
+ * реплик нет). По нему после перезапуска приложения восстанавливается режим ответа («Заметки A4 (раунд 4)»).
+ */
+export function lastOwnAbout(items: readonly ChatItem[]): string | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.author === "owner" && it.id !== null) return it.about ?? null;
+  }
+  return null;
+}
+
+/**
  * Последний обмен: локальный ключ пузыря, текст, ключ идемпотентности, сколько раз ждали чужой ответ (409) и id
  * записей сервера, которые были в ленте при отправке (все они старше реплики — граница поиска при сверке, О-4).
  */
@@ -214,6 +241,8 @@ interface Turn {
   key: string;
   text: string;
   cmid: string;
+  /** Входящее, о котором реплика (`about_message_id`): то же при каждом повторе по этому ключу (АР-51, АР-58). */
+  about: string | null;
   waits: number;
   before: ReadonlySet<string>;
 }
@@ -238,6 +267,7 @@ export class ChatSession {
   private readonly crisisWaiting = new Set<string>();
   private readonly newKey: () => string;
   private readonly replyWaitMs: readonly number[];
+  private readonly onReplyTargetGone?: (id: string) => void;
   readonly now: () => number;
 
   constructor(
@@ -247,6 +277,7 @@ export class ChatSession {
     this.newKey = opts.newKey ?? newMessageKey;
     this.replyWaitMs = opts.replyWaitMs ?? REPLY_WAIT_MS;
     this.now = opts.now ?? (() => Date.now());
+    this.onReplyTargetGone = opts.onReplyTargetGone;
   }
 
   subscribe = (fn: () => void): (() => void) => {
@@ -408,18 +439,21 @@ export class ChatSession {
     this.needContacts();
   }
 
-  /** Отправить текст из поля ввода. `false` — не отправлено (пусто, длиннее предела или ответ ещё идёт). */
-  send(): boolean {
+  /**
+   * Отправить текст из поля ввода. `about` — id входящего, если включён режим ответа на него («Ответить с агентом»).
+   * `false` — не отправлено (пусто, длиннее предела или ответ ещё идёт).
+   */
+  send(about: string | null = null): boolean {
     const text = this.state.input;
     if (this.busy || isBlank(text) || text.length > MAX_TEXT) return false;
     const key = `local-${++this.seq}`;
     const cmid = this.newKey();
     const before = new Set(this.state.items.map((it) => it.id).filter((id): id is string => id !== null));
-    this.turn = { key, text, cmid, waits: 0, before };
+    this.turn = { key, text, cmid, about, waits: 0, before };
     this.set((s) => ({
       input: "",
       suggestDraft: false,
-      items: [...s.items, { key, id: null, author: "owner", text, cmid, status: { kind: "sending" } }],
+      items: [...s.items, { key, id: null, author: "owner", text, cmid, about, status: { kind: "sending" } }],
     }));
     void this.exchange(key);
     return true;
@@ -502,6 +536,7 @@ export class ChatSession {
       outcome = await this.api.chatSend(turn.text, {
         signal: ctrl.signal,
         clientMessageId: turn.cmid,
+        aboutMessageId: turn.about,
         onAccepted: (a: AcceptedEvent) => {
           saved = a.messageId !== null;
           if (a.messageId) this.bindOwner(key, a.messageId);
@@ -604,6 +639,18 @@ export class ChatSession {
     // запрос (АР-51) — различает только история.
     if (err.code === "conflict_retry") {
       await this.conflict(key);
+      return;
+    }
+    // 422 `bad_reply_target` (АР-58): входящее больше не доставлено владельцу текущей пары; реплика не сохранена.
+    // Текст остаётся в пузыре; «Отправить ещё раз» уйдёт как обычная реплика — без входящего и с новым ключом (под
+    // прежним ключом ничего нет, но реплика уже другая). Режим ответа на это входящее снимается.
+    if (err.status === 422 && err.code === "bad_reply_target" && turn.about !== null) {
+      const gone = turn.about;
+      turn.about = null;
+      turn.cmid = this.newKey();
+      this.patchItem(key, { cmid: turn.cmid, about: null });
+      this.onReplyTargetGone?.(gone);
+      fail({ kind: "unsent", note: chatErrorText("bad_reply_target"), retry: true });
       return;
     }
     // 422: текст проверен до отправки, значит, сервер не принял ключ (под ним другая реплика, АР-51). Под этим

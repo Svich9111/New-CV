@@ -57,6 +57,27 @@ export function isDraft(v: unknown): v is Draft {
   );
 }
 
+/** Сколько своих незавершённых черновиков спрашивать при возврате к черновику (контракт: 1–50). */
+export const DRAFT_LIST_LIMIT = 50;
+
+/** Ответ `GET /drafts?status=draft`: `{ items: Draft[] }`, каждый — в статусе `draft`, без повторов id. */
+export function isDraftList(v: unknown): v is { items: Draft[] } {
+  if (!isObject(v) || !Array.isArray(v.items)) return false;
+  if (!v.items.every((d) => isDraft(d) && d.status === "draft")) return false;
+  const ids = new Set((v.items as Draft[]).map((d) => d.id.toLowerCase()));
+  return ids.size === v.items.length;
+}
+
+/**
+ * Какой незавершённый черновик продолжить на экране черновика с этим `replyTo` (карточка 3.4, «Заметки A4 (раунд 4)»):
+ * тот же `reply_to_id` (для нового сообщения — без него), не из `exclude` (закрыт кризисом в этой сессии); из
+ * нескольких — первый в ответе сервера, то есть последний изменённый: с ним человек работал последним.
+ */
+export function pickOpenDraft(items: readonly Draft[], replyTo: string | null, exclude: ReadonlySet<string> = new Set()): Draft | null {
+  const want = replyTo?.toLowerCase() ?? null;
+  return items.find((d) => (d.reply_to_id?.toLowerCase() ?? null) === want && !exclude.has(d.id)) ?? null;
+}
+
 const CRISIS_KEYS = new Set(["kind", "text", "draft_id", "contacts"]);
 
 /**

@@ -102,21 +102,35 @@ describe("Не доставлено — причина подписью (АР-44
     const li = item(row.id);
     expect(li).toHaveTextContent("Не доставлено: сервис не смог обработать");
     expect(within(li).getByRole("link", { name: "112" })).toHaveAttribute("href", "tel:112");
+    // Повтор того же текста не поможет (Б-86): «Отправить снова» нет.
+    expect(within(li).queryByRole("button", { name: "Отправить снова" })).toBeNull();
     await r.user.click(within(li).getByRole("button", { name: "Все контакты помощи" }));
     await heading("Помощь");
   });
 
+  test("model_refusal — «Подготовить заново» ведёт в чат, ничего не создаёт и не отправляет", async () => {
+    const server = pairedServer();
+    const row = server.addFeed({ author: "me", status: "withheld", withheld_reason: "model_refusal" });
+    const r = await openFeed(server);
+    await r.user.click(within(item(row.id)).getByRole("button", { name: "Подготовить заново" }));
+    await heading("Твой агент");
+    expect(r.server.calls("POST", "/drafts")).toHaveLength(0);
+    expect(r.server.log.filter((l) => l.path.endsWith("/resend"))).toHaveLength(0);
+  });
+
   for (const reason of ["pipeline_error", "attempts_exhausted"] as const) {
-    test(`${reason} — «Не доставлено», текст сохранён, «Подготовить заново» ведёт в чат`, async () => {
+    test(`${reason} — «Не доставлено», текст сохранён, «Отправить снова» вместо «Подготовить заново» (Б-86)`, async () => {
       const server = pairedServer();
       const row = server.addFeed({ author: "me", original: "Мой текст", status: "withheld", withheld_reason: reason });
       const r = await openFeed(server);
       const li = item(row.id);
       expect(li).toHaveTextContent("Не доставлено");
+      expect(li).toHaveTextContent("его можно отправить снова");
       expect(within(li).getByText("Мой текст")).toBeInTheDocument();
-      await r.user.click(within(li).getByRole("button", { name: "Подготовить заново" }));
-      await heading("Твой агент");
-      expect(r.server.calls("POST", "/drafts")).toHaveLength(0);
+      expect(within(li).queryByRole("button", { name: "Подготовить заново" })).toBeNull();
+      expect(within(li).getByRole("button", { name: "Отправить снова" })).toBeInTheDocument();
+      // Показ ленты ничего не отправляет снова (ТЗ §2 п.2).
+      expect(r.server.log.filter((l) => l.path.endsWith("/resend"))).toHaveLength(0);
     });
   }
 

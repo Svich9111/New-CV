@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useApp } from "../app/store";
-import { MAX_TEXT, isBlank, visibleItems, type ChatItem, type ChatSession, type ChatState } from "../chat/session";
+import { MAX_TEXT, isBlank, lastOwnAbout, visibleItems, type ChatItem, type ChatSession, type ChatState } from "../chat/session";
+import { restoreReply } from "../couple/reply";
 import { DOUBLE_TAP_MS } from "../telegram/MainButton";
 import { useTelegram } from "../telegram/context";
 import { formatMoment } from "../ui/format";
@@ -161,7 +162,7 @@ function MessageText({ text }: { text: string | null }) {
  * дневной лимит со временем. Разговор приватен — это сказано на экране (принцип 4).
  */
 export function Chat() {
-  const { chat, couple, me, push } = useApp();
+  const { api, chat, couple, me, push } = useApp();
   const tg = useTelegram();
   const state = useChat(chat);
   // Контекст ответа («Ответить с агентом», АР-56) живёт в сессии пары: экран перерисовывается при его смене.
@@ -187,6 +188,13 @@ export function Chat() {
   useEffect(() => {
     chat.start();
   }, [chat]);
+
+  // После перезапуска — режим ответа по последней своей реплике (Б-30, АР-58; правило — `restoreReply`).
+  const historyLoaded = state.history === "loaded";
+  useEffect(() => {
+    if (!historyLoaded || !me.has_active_couple) return;
+    void restoreReply(couple, api, lastOwnAbout(chat.getSnapshot().items));
+  }, [historyLoaded, me.has_active_couple, couple, api, chat]);
 
   // Тактильный отклик на итог обмена: ошибка — `error`; успешный ответ и кризис — без вибрации.
   useEffect(() => {
@@ -285,7 +293,8 @@ export function Chat() {
   const send = () => {
     if (!canSend) return;
     tg.impact("light");
-    if (chat.send()) {
+    // В режиме ответа реплика несёт id этого входящего (Б-8, Б-30); вне режима — без него.
+    if (chat.send(me.has_active_couple ? (couple.reply?.id ?? null) : null)) {
       sentAt.current = Date.now();
       force.current = true;
     }
@@ -357,6 +366,7 @@ export function Chat() {
             key={it.key}
             className={`msg msg--${it.author === "owner" ? "own" : "agent"}${it.partial && it.partial !== "streaming" ? " msg--partial" : ""}`}
             data-author={it.author}
+            data-about={it.about ?? undefined}
             aria-busy={it.partial === "streaming" || undefined}
           >
             <span className="visually-hidden">{it.author === "owner" ? "Ты: " : "Агент: "}</span>
