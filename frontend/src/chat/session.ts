@@ -459,6 +459,14 @@ export class ChatSession {
     return true;
   }
 
+  /**
+   * В этой сессии Mini App человек уже отправил реплику (принятую `send`): восстановление режима ответа после
+   * перезапуска (`restoreReply`) с ней не спорит — последняя своя реплика уже не та, что в загруженной истории.
+   */
+  get sentInSession(): boolean {
+    return this.seq > 0;
+  }
+
   /** Предложение подготовить сообщение использовано (черновик отправлен): кнопка больше не выделяется. */
   dismissSuggest(): void {
     if (this.state.suggestDraft) this.set({ suggestDraft: false });

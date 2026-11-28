@@ -12,6 +12,8 @@ export const RESTORE_PAGE = 30;
  * режим, в котором человек был, когда писал последний раз: вышел из режима или перешёл к другому входящему — следующая
  * реплика ушла без id или с другим. Режим не восстанавливается, если:
  * - в этой сессии контекст ответа уже менялся (человек сам выбрал или снял его — с ним не спорим);
+ * - в этой сессии уже отправлена реплика (`sentInSession`) — в том числе пока восстановление ждёт ленту (A8-0022-2):
+ *   последняя своя реплика тогда уже не та, по которой считали `about`;
  * - входящего нет на первой странице ленты (пара распалась, сообщение недоступно или давнее — разговор, скорее всего,
  *   уже о другом) или оно уже `answered`;
  * - ответ на него уже отправлен кнопкой «Отправить» (в ленте есть своё сообщение с `reply_to_id` = этому входящему):
@@ -19,18 +21,24 @@ export const RESTORE_PAGE = 30;
  * Ошибка ленты — молча, без режима (обычная реплика ничего не ломает). Ничего не отправляется: только подпись «Ответ на
  * сообщение партнёра…» и кнопка «Подготовить ответ», которые человек может снять «Не отвечать на него».
  */
-export async function restoreReply(couple: CoupleSession, api: Api, about: string | null): Promise<void> {
+export async function restoreReply(
+  couple: CoupleSession,
+  api: Api,
+  about: string | null,
+  sentInSession: () => boolean = () => false,
+): Promise<void> {
   if (couple.replyRestoreTried) return;
   couple.replyRestoreTried = true;
-  if (about === null || couple.reply !== null || couple.replySeq !== 0) return;
+  const stale = (): boolean => couple.reply !== null || couple.replySeq !== 0 || sentInSession();
+  if (about === null || stale()) return;
   let items;
   try {
     items = (await api.coupleMessages({ limit: RESTORE_PAGE })).items;
   } catch {
     return;
   }
-  // Пока шёл запрос, человек сам выбрал входящее или снял режим — его выбор остаётся.
-  if (couple.reply !== null || couple.replySeq !== 0) return;
+  // Пока шёл запрос, человек сам выбрал входящее, снял режим или отправил реплику — его выбор остаётся.
+  if (stale()) return;
   const id = about.toLowerCase();
   const m = items.find((x) => x.direction === "incoming" && x.id.toLowerCase() === id);
   if (!m || m.status === "answered") return;

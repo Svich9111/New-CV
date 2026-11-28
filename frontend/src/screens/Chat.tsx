@@ -193,7 +193,7 @@ export function Chat() {
   const historyLoaded = state.history === "loaded";
   useEffect(() => {
     if (!historyLoaded || !me.has_active_couple) return;
-    void restoreReply(couple, api, lastOwnAbout(chat.getSnapshot().items));
+    void restoreReply(couple, api, lastOwnAbout(chat.getSnapshot().items), () => chat.sentInSession);
   }, [historyLoaded, me.has_active_couple, couple, api, chat]);
 
   // Тактильный отклик на итог обмена: ошибка — `error`; успешный ответ и кризис — без вибрации.
