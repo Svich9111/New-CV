@@ -15,7 +15,10 @@
   ``original_viewed_at``, автору — без неё; сообщение должно быть из текущей пары (иначе ``Gone``
   — 404, как в ленте). Не расшифровался — транзакция откатывается вместе с отметкой (просмотр
   засчитывается, только когда текст показан), API отдаёт ``UnavailableText``;
-- ``app_mark_read`` — «прочитано», только получатель доставленного сообщения текущей пары.
+- ``app_mark_read`` — «прочитано», только получатель доставленного сообщения текущей пары;
+- ``app_resend_message`` (0022, Б-86) — «Отправить снова»: своё сообщение текущей пары,
+  остановленное сбоем конвейера (``pipeline_error``/``attempts_exhausted``), снова в конвейер с
+  тем же одобренным оригиналом; повтор нажатия — без новой постановки.
 
 Оригинала (``original_enc``) приложение напрямую не читает (АР-11); версию для получателя своего
 отправленного сообщения автор не получает (АР-25 п.3). Тексты расшифровываются построчно
@@ -31,12 +34,13 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai import crisis
 from app.core import crypto
 from app.core.crypto import Keyring
-from app.db import user_scope
+from app.db import sqlstate, user_scope
 from app.repositories.chat import SAFETY_EVENT_TYPES
 from app.repositories.texts import open_row
 
@@ -214,6 +218,86 @@ async def _visible(s: AsyncSession, user_id: uuid.UUID, message_id: uuid.UUID) -
 class _Undecryptable(Exception):
     def __init__(self, reason: str) -> None:
         self.reason = reason
+
+
+class NotResendable(Exception):
+    """«Отправить снова» нельзя (409 ``not_resendable``): причина остановки не сбой конвейера
+    (``safety``, ``model_refusal``, ``couple_ended``) или текст не расшифровывается (повтор снова
+    кончился бы сбоем). ``reason`` — код для журнала, без текста."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class OwnerGone(Exception):
+    """Автор удалён во время запроса (401)."""
+
+
+_RESENT = (
+    "SELECT pm.id, pm.is_adapted, pm.harsh_tone_warning, pm.status::text AS status, "
+    "pm.reply_to_id, pm.sent_at, pm.read_at, pm.draft_id, md.text_enc "
+    "FROM partner_messages pm "
+    "LEFT JOIN message_drafts md ON md.id = pm.draft_id AND pm.author_id = :u "
+    "WHERE pm.id = :m AND pm.author_id = :u"
+)
+
+
+@dataclass(frozen=True)
+class Resent:
+    item: FeedItem
+    queued: bool  # True — поставлено этим запросом; False — уже было не ``withheld``
+
+
+async def resend(
+    sm: async_sessionmaker[AsyncSession],
+    keys: Keyring,
+    user_id: uuid.UUID,
+    message_id: uuid.UUID,
+) -> Resent:
+    """«Отправить снова» (Б-86, ТЗ §2 п.2 — явное действие автора; ``app_resend_message``,
+    0022). Своё сообщение текущей пары, остановленное с ``pipeline_error``/``attempts_exhausted``,
+    снова ``processing`` с тем же одобренным оригиналом — ``queued``. Уже не остановлено
+    (повтор нажатия, в конвейере, доставлено) — текущее состояние без изменений. Иная причина —
+    ``NotResendable``; не своё/не текущей пары/нет — ``Gone`` (404). Оригинал — те же байты, что
+    у своего отправленного черновика (``app_send_draft`` копирует их, черновик ``sent`` не
+    меняется): не расшифровывается — откат постановки и ``NotResendable("unreadable")``.
+    Партнёр ничего не видит до доставки (лента получателю ``processing`` не показывает)."""
+    try:
+        async with user_scope(sm, user_id) as s:
+            outcome = (
+                await s.execute(text("SELECT app_resend_message(:m)"), {"m": message_id})
+            ).scalar_one()
+            if outcome is None:
+                raise Gone
+            row = (await s.execute(text(_RESENT), {"m": message_id, "u": user_id})).one()
+            body: str | None = None
+            reason: str | None = crypto.CONTEXT_MISSING
+            if row.text_enc is not None:
+                draft = None if row.draft_id is None else _uuid(row.draft_id)
+                body, reason = open_row(keys, crypto.MESSAGE_ORIGINAL, draft, row.text_enc)
+            if outcome == "queued" and body is None:
+                raise NotResendable("unreadable")  # откат: нечитаемое партнёру не уходит
+    except DBAPIError as exc:
+        code = sqlstate(exc)
+        if code == "FA005":
+            raise NotResendable("reason") from exc
+        if code == "42501":
+            raise OwnerGone from exc
+        raise
+    item = FeedItem(
+        id=_uuid(row.id),
+        outgoing=True,
+        text=body,
+        is_adapted=bool(row.is_adapted),
+        harsh_tone_warning=bool(row.harsh_tone_warning),
+        status=row.status,
+        reply_to_id=None if row.reply_to_id is None else _uuid(row.reply_to_id),
+        sent_at=row.sent_at,
+        read_at=row.read_at,
+        unavailable=reason if body is None else None,
+    )
+    return Resent(item, outcome == "queued")
 
 
 async def read_original(

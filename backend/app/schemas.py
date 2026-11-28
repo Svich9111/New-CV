@@ -307,7 +307,8 @@ def _not_blank(value: str) -> str:
 
 class ChatMessageRequest(BaseModel):
     """Тело `POST /chat/messages`: `text`, 1–4000 символов, не из одних пробелов; необязательный
-    ключ идемпотентности `client_message_id` (uuid строкой, АР-51)."""
+    ключ идемпотентности `client_message_id` (uuid строкой, АР-51) и `about_message_id` — id
+    доставленного владельцу входящего текущей пары («Ответить с агентом», ТЗ §4.4 п.5; Б-8)."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -316,6 +317,7 @@ class ChatMessageRequest(BaseModel):
     ]
     # Строгий режим не принимает uuid строкой из JSON — только для этого поля он снят.
     client_message_id: Annotated[uuid.UUID | None, Field(strict=False)] = None
+    about_message_id: Annotated[uuid.UUID | None, Field(strict=False)] = None
 
 
 class ChatMessage(_Export):
@@ -326,6 +328,8 @@ class ChatMessage(_Export):
     client_message_id: uuid.UUID | None  # только у реплики владельца, отправленной с ключом
     reply_to: uuid.UUID | None  # у ответа агента: реплика владельца, на которую он отвечает
     crisis: bool  # ответ кризисного протокола (у реплик владельца — false)
+    # 0022 (Б-8): у реплики владельца по «Ответить с агентом» — id входящего; иначе null.
+    about_message_id: uuid.UUID | None = None
 
 
 class ChatPage(_Export):

@@ -20,6 +20,10 @@
 бывшей пары — 404, неразличимо; не расшифровался — 200 с `UnavailableText`, отметка просмотра
 откатывается (засчитывается только показанный текст, АР-40).
 «Прочитано» — получатель доставленного; повтор и уже отвеченное — 204 без изменений.
+«Отправить снова» (Б-86, 0022) — автор своего сообщения, остановленного сбоем конвейера
+(``pipeline_error``/``attempts_exhausted``): 202 и сообщение в ``processing`` (тот же одобренный
+текст); повтор нажатия — 202 с текущим состоянием без новой постановки; иная причина или текст
+не расшифровывается — 409 ``not_resendable``; чужое, не текущей пары — 404.
 40P01/40001 → 409 `conflict_retry` (общий обработчик, АР-24). Ответы — `no-store`."""
 
 from __future__ import annotations
@@ -33,12 +37,13 @@ from datetime import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker
+from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker, unauthorized
 from app.errors import AppError, not_found
 from app.repositories import couple_messages as repo
-from app.repositories.couple_messages import FeedPosition, Gone
+from app.repositories.couple_messages import FeedPosition, Gone, NotResendable
 from app.schemas import ExportText, UnavailableText
 
 router = APIRouter(tags=["messages"])
@@ -203,3 +208,37 @@ async def mark_read(message_id: str, user_id: OnboardedUser, sm: SessionMaker) -
     except Gone as exc:
         raise not_found() from exc
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/couple/messages/{message_id}/resend", status_code=202)
+async def resend(message_id: str, user_id: OnboardedUser, sm: SessionMaker, keys: Keys) -> Response:
+    msg = _message_id(message_id)
+    try:
+        out = await repo.resend(sm, keys, user_id, msg)
+    except Gone as exc:
+        raise not_found() from exc
+    except NotResendable as exc:
+        logger.info("couple messages: event=resend_refused reason=%s", exc.reason)
+        raise AppError(
+            409,
+            "not_resendable",
+            "Это сообщение нельзя отправить снова — подготовьте ответ заново вместе с агентом",
+        ) from exc
+    except repo.OwnerGone as exc:
+        raise unauthorized() from exc
+    logger.info("couple messages: event=resend queued=%s", out.queued)
+    r = out.item
+    body = PartnerMessage(
+        id=r.id,
+        direction="outgoing",
+        text=r.text if r.text is not None else UnavailableText(reason=r.unavailable),
+        is_adapted=r.is_adapted,
+        harsh_tone_warning=r.harsh_tone_warning,
+        status=r.status,
+        reply_to_id=r.reply_to_id,
+        sent_at=r.sent_at,
+        read_at=r.read_at,
+    )
+    return JSONResponse(
+        body.model_dump(mode="json"), status_code=202, headers={"Cache-Control": "no-store"}
+    )

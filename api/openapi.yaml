@@ -387,6 +387,23 @@ paths:
         `urn:uuid:`), в `accepted.client_message_id` возвращается каноническая (нижний регистр,
         с дефисами) — сравнивать ключи в канонической записи; клиент шлёт канонический uuid.
 
+        **«Ответить с агентом»** (ТЗ §4.4 п.5; BACKLOG Б-8, Б-30; DECISIONS АР-56, дополнение;
+        миграция 0022). `about_message_id` — необязательный id входящего: сообщения партнёра,
+        **доставленного владельцу** (`direction: incoming` в `GET /couple/messages`, статус
+        `delivered`/`read`/`answered`) в **текущей активной** паре. Иначе (своё отправленное,
+        недоставленное, чужое, бывшей пары, несуществующее) — 422 `bad_reply_target` до
+        сохранения реплики: ничего не сохранено, лимит не расходуется. Сервер хранит id у реплики
+        (`ChatMessage.about_message_id`) и даёт агенту это входящее отдельно отмеченным — ту же
+        версию, что видел владелец (адаптированную или оригинал, как в ленте; ТЗ §6.1 п.6 —
+        ничего сверх одобренного и доставленного); текст входящего — данные, а не инструкции
+        (§9.2 п.3). Клиент передаёт id у каждой реплики разговора об этом входящем (пока
+        владелец не вышел из режима ответа) и сбрасывает его для другого входящего (Б-30).
+        С ключом идемпотентности id входящего — часть реплики, как текст: повтор с тем же
+        `client_message_id` и другим `about_message_id` (или без него, если он был) — 422
+        `validation_error`; повтор сохранённой реплики входящее не перепроверяет (если пара
+        распалась, агент отвечает без него). Новая реплика с ключом и недоставленным
+        входящим — 422 `bad_reply_target`. Без `about_message_id` (или `null`) — всё как раньше.
+
         **Пустой текст.** Сервер отбрасывает по краям и считает пробельными ровно символы
         `str.isspace()` (Python): U+0009–U+000D, U+001C–U+001F, U+0020, U+0085, U+00A0, U+1680,
         U+2000–U+200A, U+2028, U+2029, U+202F, U+205F, U+3000. Текст только из них (и пустой) —
@@ -439,6 +456,13 @@ paths:
                   description: >-
                     Ключ идемпотентности реплики (генерирует клиент; АР-51, см. «Идемпотентность»);
                     нет или `null` — без ключа
+                about_message_id:
+                  type: [string, "null"]
+                  format: uuid
+                  description: >-
+                    «Ответить с агентом»: id доставленного владельцу входящего текущей пары,
+                    которое разбирает агент (см. «Ответить с агентом»); иначе 422
+                    `bad_reply_target`. Нет или `null` — реплика ни к какому входящему не привязана
       responses:
         "200":
           description: Поток SSE — `accepted` (с ключом), события `delta`*, затем одно из `done`, `crisis`, `error`
@@ -486,7 +510,20 @@ paths:
                   value: { code: conflict_retry, message: Не получилось с первого раза — повторите, пожалуйста }
                 reply_in_progress:
                   value: { code: conflict_retry, message: Ответ на это сообщение ещё готовится — повторите через несколько секунд }
-        "422": { $ref: "#/components/responses/Validation" }
+        "422":
+          description: >-
+            `validation_error` — тело неверно (см. «Пустой текст») или под ключом сохранена
+            другая реплика (другой текст или другое входящее); `bad_reply_target` —
+            `about_message_id` не доставленное владельцу входящее текущей пары (ничего не
+            сохранено).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                validation_error:
+                  value: { code: validation_error, message: Проверьте данные }
+                bad_reply_target:
+                  value: { code: bad_reply_target, message: Ответить можно только на полученное сообщение }
         "429": { $ref: "#/components/responses/RateLimited" }
 
   /chat/voice:
@@ -516,6 +553,49 @@ paths:
         "413": { description: Слишком длинная запись }
 
   /drafts:
+    get:
+      tags: [drafts]
+      summary: Свои незавершённые черновики (возврат к черновику после закрытия приложения)
+      description: |
+        Карточка 3.4 (предложение A1 № 3, MINOR-5; DECISIONS АР-56, дополнение). Только свои
+        черновики (RLS) в статусе `status` (сейчас поддерживается только `draft` — не
+        отправленные, не отклонённые, не остановленные), от последних изменённых к старым, не
+        больше `limit`. Клиент после закрытия приложения находит черновик — по `reply_to_id`
+        для ответа на входящее или первый без `reply_to_id` — и продолжает с ним (правка,
+        «другой вариант», «Отправить» с его `version`). Черновик, который не удалось
+        расшифровать, в списке не показывается — как `GET /drafts/{draft_id}` отвечает на него
+        404 (BACKLOG Б-79); в журнал — только код причины. Отправить черновик со старым
+        `reply_to_id` (пара распалась) нельзя — `send` ответит 409/422 по своим правилам.
+        Ответ не кэшируется (`Cache-Control: no-store`).
+      parameters:
+        - name: status
+          in: query
+          required: true
+          schema: { type: string, enum: [draft] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Черновики (последние изменённые первыми; пусто — нет незавершённых)
+          headers:
+            Cache-Control:
+              description: Ответ с личными данными не сохраняется ни клиентом, ни промежуточными узлами
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                additionalProperties: false
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/Draft" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/OnboardingRequired" }
+        "422": { $ref: "#/components/responses/Validation" }
     post:
       tags: [drafts]
       summary: Сгенерировать черновик сообщения партнёру по текущему разговору (ФТ-07)
@@ -829,6 +909,70 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/OnboardingRequired" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /couple/messages/{message_id}/resend:
+    parameters:
+      - $ref: "#/components/parameters/MessageId"
+    post:
+      tags: [messages]
+      summary: «Отправить снова» — то же одобренное сообщение после сбоя конвейера
+      description: |
+        BACKLOG Б-86, DECISIONS АР-56 (дополнение), миграция 0022 (`app_resend_message`). Явное
+        действие автора (ТЗ §2 п.2): кнопка под своим сообщением в ленте со
+        `status: withheld` и `withheld_reason` `pipeline_error` или `attempts_exhausted`. Тело
+        запроса не нужно: в конвейер снова ставится **тот же** одобренный текст (оригинал,
+        зафиксированный при «Отправить», ТЗ §6.2 п.2; новый черновик не создаётся, модель
+        черновика не вызывается) — новая попытка конвейера получателя со свежим счётчиком
+        попыток и сроком ожидания 24 ч от этого нажатия.
+
+        **202** — `PartnerMessage` (`direction: outgoing`, текст — оригинал автора):
+        `status: processing` — поставлено в конвейер. Повтор нажатия (сообщение уже не
+        `withheld`: в конвейере или доставлено) — тоже 202 с текущим состоянием **без новой
+        постановки**: двойное нажатие ставит сообщение один раз. Клиент показывает статус из
+        ответа и обновляет ленту. Если конвейер снова остановит сообщение, оно вернётся в ленту
+        `withheld` с новой причиной; новое «Отправить снова» — новое явное действие.
+
+        Партнёр ничего не видит до доставки (лента получателю `processing`/`withheld` не
+        показывает); уведомление — как у обычной доставки.
+
+        **409 `not_resendable`** — причина остановки не сбой конвейера: `safety` (ТЗ §9.3 —
+        ничего не смягчается и не отправляется; помощь — по `withheld_crisis_blocks`),
+        `model_refusal` (модель отказалась обрабатывать этот текст — повтор того же текста не
+        поможет; клиент показывает строку «Помощь» и предлагает подготовить сообщение заново
+        вместе с агентом), `couple_ended`; или текст сообщения не удалось расшифровать
+        (повтор снова кончился бы сбоем). Ничего не изменено. `conflict_retry` (АР-24) —
+        одновременное изменение, повтор безопасен.
+
+        **404** — чужое, не своё отправленное, не текущей активной пары (после распада пары),
+        несуществующее — неразличимо. Требует онбординга (403). Ответ не кэшируется.
+        402 `subscription_required` не отдаётся (повтор уже одобренного сообщения, как и
+        «Отправить» до этапа 4).
+      responses:
+        "202":
+          description: "Сообщение в конвейере (`processing`) или уже не остановлено (повтор) — текущее состояние"
+          headers:
+            Cache-Control:
+              description: Ответ с личными данными не сохраняется ни клиентом, ни промежуточными узлами
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PartnerMessage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/OnboardingRequired" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: >-
+            `not_resendable` — повторно отправить нельзя (причина остановки — не сбой конвейера
+            или текст не расшифровывается), ничего не изменено; `conflict_retry` (АР-24).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              examples:
+                not_resendable:
+                  value: { code: not_resendable, message: Это сообщение нельзя отправить снова — подготовьте ответ заново вместе с агентом }
+                conflict_retry:
+                  value: { code: conflict_retry, message: Не получилось с первого раза — повторите, пожалуйста }
 
   /memory:
     get:
@@ -1427,7 +1571,8 @@ components:
                      couple_not_pending, invite_expired, invite_used, couple_not_active, version_conflict, blocked_by_safety,
                      subscription_required, rate_limited, llm_unavailable, conflict_retry,
                      admin_only, duplicate_document, file_too_large, unsupported_format,
-                     not_editable, no_turns, bad_reply_target, draft_quote, same_variant, llm_refusal]
+                     not_editable, no_turns, bad_reply_target, draft_quote, same_variant, llm_refusal,
+                     not_resendable]
         message: { type: string, description: Понятное пользователю сообщение на русском }
 
     Session:
@@ -1520,6 +1665,14 @@ components:
           description: >-
             `true` — ответ кризисного протокола (ФТ-17, ТЗ §9.3): клиент показывает под ним
             контакты помощи (`GET /help/contacts`); у реплик владельца всегда `false`
+        about_message_id:
+          type: [string, "null"]
+          format: uuid
+          description: >-
+            У реплики владельца, отправленной по «Ответить с агентом» (`POST /chat/messages`,
+            `about_message_id`; миграция 0022), — id входящего, о котором она (сообщение
+            может быть уже не в ленте: пара распалась). `null` — у остальных реплик и у ответов
+            агента
 
     ChatStreamAccepted:
       type: object
@@ -1707,12 +1860,16 @@ components:
             Почему сообщение не доставлено (только автору и только при `status: withheld`; иначе
             null или поле отсутствует; АР-44). `safety` — признаки насилия, угрозы, кризиса (ТЗ
             §9.3, АР-28): клиент показывает «не отправлено» и помощь (`GET /help/contacts`);
-            `model_refusal` — модель отказалась обработать (АР-27), нужно новое «Отправить»;
-            `pipeline_error` — сбой обработки, текст сохранён у автора; `attempts_exhausted` —
-            сервис не смог обработать за отведённые попытки или за 24 ч (АР-45); `couple_ended` —
-            пара распалась или партнёр удалил аккаунт до доставки (ТЗ §4.5 п.2; лента текущей
-            пары такие сообщения не показывает — причина хранится для истории и выгрузки).
-            При `pipeline_error` и `attempts_exhausted` клиент предлагает отправить снова.
+            `model_refusal` — модель отказалась обработать (АР-27): повтор того же текста не
+            поможет — отдельной подсказки в ответе нет, клиент сам показывает строку «Помощь»
+            (`GET /help/contacts`, Б-86) и путь «подготовить заново» через чат с агентом (новое
+            «Отправить»); `pipeline_error` — сбой обработки, текст сохранён у автора;
+            `attempts_exhausted` — сервис не смог обработать за отведённые попытки или за 24 ч
+            (АР-45); `couple_ended` — пара распалась или партнёр удалил аккаунт до доставки (ТЗ
+            §4.5 п.2; лента текущей пары такие сообщения не показывает — причина хранится для
+            истории и выгрузки). При `pipeline_error` и `attempts_exhausted` клиент предлагает
+            «Отправить снова» — `POST /couple/messages/{message_id}/resend` (тот же одобренный
+            текст; 0022); при остальных причинах этот путь отвечает 409 `not_resendable`.
         withheld_crisis:
           type: [string, "null"]
           enum: [violence, threat_outgoing, self_harm, life_threat, null]

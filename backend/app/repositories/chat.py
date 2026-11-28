@@ -53,6 +53,29 @@ class OwnerGone(Exception):
     штатный исход (Б-44): задание завершается без повтора; для API — 401/403."""
 
 
+class BadAboutMessage(Exception):
+    """``about_message_id`` — не доставленное владельцу сообщение партнёра текущей активной
+    пары (0022, Б-8): реплика не сохраняется; для API — 422 ``bad_reply_target``."""
+
+
+# Входящее «Ответить с агентом» (ТЗ §4.4 п.5; 0022): доставлено владельцу, пара — текущая
+# активная, владелец — её активный участник. Под RLS ``pm_select`` (видит получатель).
+_ABOUT_OK = (
+    "SELECT EXISTS (SELECT 1 FROM partner_messages pm "
+    "JOIN couples c ON c.id = pm.couple_id AND c.status = 'active' "
+    "JOIN couple_members cm ON cm.couple_id = pm.couple_id AND cm.user_id = :u AND cm.active "
+    "WHERE pm.id = :m AND pm.recipient_id = :u AND pm.status::text = ANY(CAST(:st AS text[])))"
+)
+
+
+async def _check_about(s: AsyncSession, user_id: uuid.UUID, about: uuid.UUID | None) -> None:
+    if about is None:
+        return
+    ok = await s.execute(text(_ABOUT_OK), {"u": user_id, "m": about, "st": list(DELIVERED)})
+    if not ok.scalar_one():
+        raise BadAboutMessage
+
+
 # --------------------------------------------------------------------------- сводка истории
 
 
@@ -142,10 +165,13 @@ class ContextRows:
     summary: HistorySummary | None
     turns: list[ConversationText]  # реплики после отметки сводки, по порядку
     memory: list[MemoryRow]  # лучшие — первыми
-    pair: list[PairRow]  # новые — первыми
+    pair: list[PairRow]  # новые — первыми (без ``about``)
     unavailable: dict[str, int] = field(default_factory=dict)  # блок → сколько не расшифровано
     # БД отклонила вектор или модель запроса (22023): память — по свежести (Б-64).
     vector_rejected: bool = False
+    # 0022 (Б-8, ТЗ §4.4 п.5): входящее, которое разбирает агент («Ответить с агентом») — версия
+    # для получателя, как владелец её видел; None — не задано или больше не доступно.
+    about: PairRow | None = None
 
 
 def _uuid(value: object) -> uuid.UUID:
@@ -374,8 +400,12 @@ async def _memory(
 
 
 async def _pair(
-    s: AsyncSession, keys: Keyring, user_id: uuid.UUID, limit: int
-) -> tuple[list[PairRow], int]:
+    s: AsyncSession,
+    keys: Keyring,
+    user_id: uuid.UUID,
+    limit: int,
+    about: uuid.UUID | None = None,
+) -> tuple[list[PairRow], int, PairRow | None]:
     """Доставленные сообщения **текущей активной** пары владельца: распавшаяся пара (бывший
     партнёр) и чужие пары в контекст не идут. Свои — оригинал (контекст черновика, Б-38),
     полученные — версия для получателя (то, что владелец видел, ФТ-09)."""
@@ -388,8 +418,13 @@ async def _pair(
             {"u": user_id},
         )
     ).scalar_one_or_none()
-    if couple is None or limit <= 0:
-        return [], 0
+    if couple is None:
+        return [], 0, None
+    about_row, about_lost = None, 0
+    if about is not None:
+        about_row, about_lost = await _about(s, keys, user_id, couple, about)
+    if limit <= 0:
+        return [], about_lost, about_row
     # Фильтр по паре, статусу и стороне — в самом запросе, до LIMIT (ревью MINOR-11, тест О-3):
     # остановленные и ждущие конвейера сообщения не вытесняют доставленные. Своё — оригинал: это
     # шифротекст своего отправленного черновика (``app_send_draft`` копирует его байты в
@@ -404,9 +439,10 @@ async def _pair(
             "LEFT JOIN message_drafts md ON md.id = pm.draft_id AND pm.author_id = :u "
             "WHERE pm.couple_id = :cc AND pm.status::text = ANY(CAST(:st AS text[])) "
             "AND (pm.author_id = :u OR pm.recipient_id = :u) "
+            "AND pm.id IS DISTINCT FROM CAST(:ab AS uuid) "
             "ORDER BY pm.sent_at DESC, pm.id LIMIT :n"
         ),
-        {"cc": couple, "st": list(DELIVERED), "u": user_id, "n": limit},
+        {"cc": couple, "st": list(DELIVERED), "u": user_id, "n": limit, "ab": about},
     )
     out: list[PairRow] = []
     lost = 0
@@ -423,7 +459,35 @@ async def _pair(
             lost += 1
             continue
         out.append(PairRow(msg_id, bool(r.outgoing), body, r.sent_at))
-    return out, lost
+    return out, lost + about_lost, about_row
+
+
+async def _about(
+    s: AsyncSession, keys: Keyring, user_id: uuid.UUID, couple: object, about: uuid.UUID
+) -> tuple[PairRow | None, int]:
+    """Входящее «Ответить с агентом» (0022, Б-8): только доставленное **владельцу** сообщение
+    текущей пары — версия для получателя (``adapted_enc``, §6.1 п.6: ничего сверх одобренного
+    и показанного). Пара распалась или сообщение не его — ``None`` (контекст без выделения).
+    → (строка, 1 — если не расшифровалось)."""
+    r = (
+        await s.execute(
+            text(
+                "SELECT pm.id, pm.sent_at, pm.adapted_enc FROM partner_messages pm "
+                "WHERE pm.id = :m AND pm.couple_id = :cc AND pm.recipient_id = :u "
+                "AND pm.status::text = ANY(CAST(:st AS text[]))"
+            ),
+            {"m": about, "cc": couple, "u": user_id, "st": list(DELIVERED)},
+        )
+    ).one_or_none()
+    if r is None:
+        return None, 0
+    msg_id = _uuid(r.id)
+    body = None
+    if r.adapted_enc is not None:
+        body, _ = open_row(keys, crypto.MESSAGE_ADAPTED, msg_id, r.adapted_enc)
+    if body is None:
+        return None, 1
+    return PairRow(msg_id, False, body, r.sent_at), 0
 
 
 async def read_context(
@@ -438,10 +502,12 @@ async def read_context(
     turns_limit: int | None = None,
     pair_limit: int = 20,
     upto: FeedPosition | None = None,
+    about: uuid.UUID | None = None,
 ) -> ContextRows:
     """Всё для контекста агента владельца — одной транзакцией (один снимок). ``OwnerGone`` —
     владельца нет или нет агента; ``LookupError`` — диалог не свой. ``upto`` — реплики диалога
-    не позже этой (см. ``_turns_after``)."""
+    не позже этой (см. ``_turns_after``). ``about`` — входящее, которое разбирает агент (0022):
+    отдельно от ``pair`` (в ``pair`` его нет)."""
     async with user_scope(sm, user_id) as s:
         owner, partner, agent_id, profile_blob = await _owner(s, user_id)
         own, summary, summary_lost = await _summary(s, keys, user_id, conversation_id)
@@ -454,7 +520,7 @@ async def read_context(
         memory, memory_lost = await _memory(
             s, keys, user_id, agent_id, query_vector, memory_limit, query_model, rejected
         )
-        pair, pair_lost = await _pair(s, keys, user_id, pair_limit)
+        pair, pair_lost, about_row = await _pair(s, keys, user_id, pair_limit, about)
     profile, profile_reason = (
         (None, None)
         if profile_blob is None
@@ -481,6 +547,7 @@ async def read_context(
         pair=pair,
         unavailable=unavailable,
         vector_rejected=bool(rejected),
+        about=about_row,
     )
 
 
@@ -566,6 +633,7 @@ async def _insert_message(
     crisis: bool = False,
     client_message_id: uuid.UUID | None = None,
     lease_s: float | None = None,
+    about: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
     return (
         await _insert_row(
@@ -579,6 +647,7 @@ async def _insert_message(
             crisis=crisis,
             client_message_id=client_message_id,
             lease_s=lease_s,
+            about=about,
         )
     )[0]
 
@@ -595,6 +664,7 @@ async def _insert_row(
     crisis: bool = False,
     client_message_id: uuid.UUID | None = None,
     lease_s: float | None = None,
+    about: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID | None, datetime | None, datetime | None]:
     """→ (id, время создания, аренда ответа до) — ``(None, None, None)``, если диалог не свой."""
     if author not in ("owner", "agent"):
@@ -603,11 +673,11 @@ async def _insert_row(
     res = await s.execute(
         text(
             "INSERT INTO conversation_messages (id, conversation_id, author, text_enc, "
-            "reply_to_id, crisis, client_message_id, reply_lease_until) "
+            "reply_to_id, crisis, client_message_id, reply_lease_until, about_message_id) "
             "SELECT :i, c.id, CAST(:au AS message_author), :t, :rt, :cr, :k, "
             "CASE WHEN CAST(:ls AS double precision) IS NULL THEN NULL "
-            "ELSE clock_timestamp() + make_interval(secs => CAST(:ls AS double precision)) END "
-            "FROM conversations c "
+            "ELSE clock_timestamp() + make_interval(secs => CAST(:ls AS double precision)) END, "
+            "CAST(:ab AS uuid) FROM conversations c "
             "JOIN agents a ON a.id = c.agent_id JOIN users u ON u.id = a.user_id "
             "WHERE c.id = :c AND a.user_id = :u AND u.deleted_at IS NULL "
             "RETURNING id, created_at, reply_lease_until"
@@ -622,6 +692,7 @@ async def _insert_row(
             "cr": crisis,
             "k": client_message_id,
             "ls": lease_s,
+            "ab": about,
         },
     )
     row = res.one_or_none()
@@ -631,14 +702,22 @@ async def _insert_row(
 
 
 async def add_owner_turn(
-    sm: async_sessionmaker[AsyncSession], keys: Keyring, user_id: uuid.UUID, body: str
+    sm: async_sessionmaker[AsyncSession],
+    keys: Keyring,
+    user_id: uuid.UUID,
+    body: str,
+    *,
+    about: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     """Реплика владельца в текущий диалог (создаётся, если его нет) — **одной** транзакцией
     (АР-24: 40P01/40001 → 409, ничего не сохранено, повтор безопасен). → (id диалога, id
-    реплики). ``OwnerGone`` — владельца или агента нет (удалён во время запроса)."""
+    реплики). ``OwnerGone`` — владельца или агента нет (удалён во время запроса).
+    ``about`` — входящее «Ответить с агентом» (0022): не доставленное владельцу сообщение
+    текущей пары — ``BadAboutMessage``, ничего не сохраняется."""
     async with user_scope(sm, user_id) as s:
         conv = await _conversation(s, user_id)
-        row_id = await _insert_message(s, keys, user_id, conv, "owner", body)
+        await _check_about(s, user_id, about)
+        row_id = await _insert_message(s, keys, user_id, conv, "owner", body, about=about)
         if row_id is None:
             raise OwnerGone
     return conv, row_id
@@ -677,6 +756,8 @@ class OwnerTurn:
     lease: datetime | None = None
     limit_charged: bool = False
     reply: StoredReply | None = None
+    # 0022 (Б-8): входящее, о котором реплика (сохранённое; при повторе — то же, что в запросе).
+    about: uuid.UUID | None = None
 
     @property
     def position(self) -> FeedPosition:
@@ -685,6 +766,7 @@ class OwnerTurn:
 
 _TURN_BY_KEY = (
     "SELECT m.id, m.conversation_id, m.text_enc, m.created_at, m.limit_charged, "
+    "m.about_message_id, "
     "COALESCE(m.reply_lease_until > clock_timestamp(), false) AS busy, "
     "r.id AS reply_id, r.text_enc AS reply_enc, r.crisis AS reply_crisis "
     "FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id "
@@ -704,6 +786,7 @@ async def accept_owner_turn(
     client_message_id: uuid.UUID,
     *,
     lease_s: float,
+    about: uuid.UUID | None = None,
 ) -> OwnerTurn:
     """Реплика владельца с ключом идемпотентности (АР-51) — **одной** транзакцией (АР-24).
 
@@ -711,13 +794,19 @@ async def accept_owner_turn(
     ключа, поэтому два одновременных запроса с одним ключом идут по очереди: второй видит
     реплику первого (READ COMMITTED) и его аренду — ``busy``. Ключ ищется по **всем** диалогам
     владельца (уникальность в пределах владельца); у другого человека тот же ключ — другая
-    реплика. ``OwnerGone`` — владельца или агента нет."""
+    реплика. ``OwnerGone`` — владельца или агента нет.
+
+    ``about`` (0022, Б-8) — часть реплики, как текст: под ключом сохранено другое входящее (или
+    его не было) — ``mismatch``; новая реплика с входящим, которое не доставлено владельцу в
+    текущей паре, — ``BadAboutMessage`` (ничего не сохраняется). Повтор сохранённой реплики
+    входящее не перепроверяет: сборка контекста читает его с теми же условиями."""
     async with user_scope(sm, user_id) as s:
         conv = await _conversation(s, user_id)
         row = (
             await s.execute(text(_TURN_BY_KEY), {"u": user_id, "k": client_message_id})
         ).one_or_none()
         if row is None:
+            await _check_about(s, user_id, about)
             row_id, created, lease = await _insert_row(
                 s,
                 keys,
@@ -727,10 +816,11 @@ async def accept_owner_turn(
                 body,
                 client_message_id=client_message_id,
                 lease_s=lease_s,
+                about=about,
             )
             if row_id is None or created is None:
                 raise OwnerGone
-            return OwnerTurn("new", conv, row_id, created, body, lease)
+            return OwnerTurn("new", conv, row_id, created, body, lease, about=about)
         turn_id, turn_conv = _uuid(row.id), _uuid(row.conversation_id)
         stored, _ = open_row(keys, crypto.CONVERSATION_MESSAGE_TEXT, turn_id, row.text_enc)
         base = OwnerTurn(
@@ -740,8 +830,9 @@ async def accept_owner_turn(
             row.created_at,
             stored,
             limit_charged=bool(row.limit_charged),
+            about=None if row.about_message_id is None else _uuid(row.about_message_id),
         )
-        if stored is not None and stored != body:
+        if (stored is not None and stored != body) or base.about != about:
             return replace(base, state="mismatch")
         if row.reply_id is not None:
             reply_id = _uuid(row.reply_id)
@@ -805,7 +896,7 @@ async def mark_limit_charged(
 
 _PAGE_FIRST = (
     "SELECT m.id, m.author::text AS author, m.text_enc, m.created_at, "
-    "m.client_message_id, m.reply_to_id, m.crisis "
+    "m.client_message_id, m.reply_to_id, m.crisis, m.about_message_id "
     "FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id "
     "JOIN agents a ON a.id = c.agent_id JOIN users u ON u.id = a.user_id "
     "WHERE a.user_id = :u AND u.deleted_at IS NULL "
@@ -813,7 +904,7 @@ _PAGE_FIRST = (
 )
 _PAGE_BEFORE = (
     "SELECT m.id, m.author::text AS author, m.text_enc, m.created_at, "
-    "m.client_message_id, m.reply_to_id, m.crisis "
+    "m.client_message_id, m.reply_to_id, m.crisis, m.about_message_id "
     "FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id "
     "JOIN agents a ON a.id = c.agent_id JOIN users u ON u.id = a.user_id "
     "WHERE a.user_id = :u AND u.deleted_at IS NULL AND (m.created_at, m.id) < (:bt, :bi) "
@@ -829,6 +920,7 @@ class ChatRow(ConversationText):
     client_message_id: uuid.UUID | None = None
     reply_to_id: uuid.UUID | None = None
     crisis: bool = False
+    about_message_id: uuid.UUID | None = None  # 0022: у реплики владельца о входящем
 
 
 @dataclass(frozen=True)
@@ -876,6 +968,7 @@ async def read_chat_page(
                 else _uuid(r.client_message_id),
                 reply_to_id=None if r.reply_to_id is None else _uuid(r.reply_to_id),
                 crisis=bool(r.crisis),
+                about_message_id=None if r.about_message_id is None else _uuid(r.about_message_id),
             )
         )
     return items, len(rows) > limit

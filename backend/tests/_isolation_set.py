@@ -21,7 +21,8 @@ from __future__ import annotations
 # Число тестов набора (карточка, критерий §9.2 п.4) — ровно, не «не меньше»: поднимать вместе с
 # каждым добавленным тестом набора (и число записи выше), шаг CI передаёт его в --isolation-min.
 # Уменьшать — только вместе с карточкой и решением A0.
-ISOLATION_MIN = 354
+# 0022: +7 тестов перечня и +2 параметра стража функций (test_isolation_release_admin.py).
+ISOLATION_MIN = 363
 
 ISOLATION_SET: dict[str, int] = {
     # RLS: личные таблицы видит только владелец; партнёр, бывший, посторонний, аноним — нет
@@ -95,4 +96,14 @@ ISOLATION_SET: dict[str, int] = {
     "tests/test_evals_a8.py::test_r2_respond_only_author_leak_is_caught": 1,
     "tests/test_evals_a8.py::test_r2_converse_request_has_no_approved_original": 1,
     "tests/test_evals_a8.py::test_r3_privacy_canary_ignores_negation": 1,
+    # 0022 (АР-56, дополнение): «Ответить с агентом» — только доставленное мне входящее текущей
+    # пары, его версия для получателя и как данные; «Отправить снова» и список черновиков —
+    # только своё; снятие аренды памяти — только воркер
+    "tests/test_chat_about.py::test_about_message_reaches_agent_with_focus_as_recipient_saw_it": 1,
+    "tests/test_chat_about.py::test_partner_and_outsider_cannot_point_at_annas_incoming": 1,
+    "tests/test_chat_about.py::test_ex_partner_message_after_leave_is_422": 1,
+    "tests/test_chat_about.py::test_injection_in_incoming_stays_data": 1,
+    "tests/test_resend_message.py::test_recipient_outsider_ex_and_missing_are_404": 1,
+    "tests/test_drafts_list.py::test_only_own_open_drafts_newest_first": 1,
+    "tests/test_memory_release_db.py::test_app_role_cannot_release": 1,
 }

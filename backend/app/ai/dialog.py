@@ -81,10 +81,14 @@ REFUSAL_REPLY = (
 
 @dataclass(frozen=True)
 class PairMessage:
-    """Одобренное сообщение пары (§6.1 п.6): outgoing — от владельца, incoming — от партнёра."""
+    """Одобренное сообщение пары (§6.1 п.6): outgoing — от владельца, incoming — от партнёра.
+    ``focus`` (0022, Б-8; ТЗ §4.4 п.5) — входящее, которое владелец просит разобрать («Ответить
+    с агентом»); во входе модели — ``"focus": true`` только у него (иначе поля нет: вход
+    эталонного набора не меняется)."""
 
     direction: Direction
     text: str
+    focus: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,7 +224,8 @@ def context_payload(context: OwnerContext, dialog: Sequence[Turn]) -> dict[str, 
         "owner_memory": list(context.memory),
         "knowledge": list(context.knowledge),
         "pair_messages": [
-            {"direction": m.direction, "text": m.text} for m in context.pair_messages
+            {"direction": m.direction, "text": m.text, **({"focus": True} if m.focus else {})}
+            for m in context.pair_messages
         ],
         "dialog": [{"from": t.author, "text": t.text} for t in dialog],
         **({"owner_profile": context.profile_summary} if context.profile_summary else {}),

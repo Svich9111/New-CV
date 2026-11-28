@@ -26,7 +26,7 @@ import logging
 import uuid
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Body, Request, Response
+from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -112,6 +112,10 @@ class Draft(BaseModel):
     reply_to_id: uuid.UUID | None
     version: int
     status: Literal["draft", "approved", "rejected", "blocked", "sent"]
+
+
+class DraftList(BaseModel):
+    items: list[Draft]
 
 
 class DraftCrisisOut(BaseModel):
@@ -214,6 +218,32 @@ async def create_draft(
     return JSONResponse(
         _from_result(out).model_dump(mode="json"), status_code=201, headers=NO_STORE
     )
+
+
+@router.get("/drafts")
+async def list_drafts(
+    user_id: OnboardedUser,
+    sm: SessionMaker,
+    keys: Keys,
+    response: Response,
+    status: Literal["draft"],
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> DraftList:
+    """Свои незавершённые черновики (карточка 3.4, предложение A1 № 3, MINOR-5): клиент
+    возвращается к черновику после закрытия приложения. Нерасшифрованный не показывается — как
+    ``GET /drafts/{id}`` (Б-79); в журнал — только код причины и счётчик."""
+    rows = await repo.list_open(sm, keys, user_id, limit=limit)
+    items: list[Draft] = []
+    hidden = 0
+    for row in rows:
+        if row.text is None:
+            hidden += 1
+            logger.warning("draft unavailable: reason=%s", row.unavailable)
+            continue
+        items.append(_draft_out(row))
+    response.headers.update(NO_STORE)
+    logger.info("drafts: event=listed count=%d hidden=%d", len(items), hidden)
+    return DraftList(items=items)
 
 
 @router.get("/drafts/{draft_id}")

@@ -3,8 +3,8 @@
 Две области:
 
 - **воркер** (``worker_scope``: ``SET LOCAL ROLE feelings_worker``) — только захват работы
-  функциями ``memory_claim_extraction`` / ``memory_claim_compaction`` короткой транзакцией: id,
-  отметки и аренда, без текстов;
+  функциями ``memory_claim_extraction`` / ``memory_claim_compaction`` и снятие аренды
+  ``memory_release`` (0022) короткой транзакцией: id, отметки и аренда, без текстов;
 - **владелец** (``user_scope`` → ``feelings_app``, RLS + явный отбор по владельцу) — чтение реплик
   сессии и доставленных владельцу сообщений пары, чтение и запись своей памяти, проверка
   отпечатков удалённых записей (``app_memory_forgotten``), векторы (``app_set_memory_embedding``)
@@ -135,6 +135,23 @@ async def claim_compaction(
         )
         for r in rows
     ]
+
+
+async def release(
+    sm: async_sessionmaker[AsyncSession], token: uuid.UUID, *, count_attempt: bool
+) -> bool:
+    """Снять свою аренду памяти (``memory_release``, 0022; Б-92, АР-49 п.5): агент сразу
+    свободен для захвата; ``count_attempt=False`` — попытка, прибавленная захватом, возвращается
+    (пауза воркера на отклонённом ключе модели, не начатые задачи пачки). ``False`` — аренда уже
+    не своя (перехвачена, завершена) или агента нет."""
+    async with worker_scope(sm) as s:
+        return bool(
+            (
+                await s.execute(
+                    text("SELECT memory_release(:t, :c)"), {"t": token, "c": count_attempt}
+                )
+            ).scalar_one()
+        )
 
 
 # --------------------------------------------------------------------------- чтение (владелец)

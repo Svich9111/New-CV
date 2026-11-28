@@ -41,6 +41,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 import yaml
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.ai import memory as ai_memory
@@ -925,7 +926,19 @@ async def test_notify_process_dev_does_not_call_getme(tmp_path: Path) -> None:
 
 async def _sweep_memory_queue(engine: AsyncEngine) -> None:
     """Общая тестовая БД: свободные задачи извлечения других модулей занимаются арендой на 2 мин,
-    чтобы в выдачу попадали только агенты этого теста (короткие аренды чужих — 2 с — ждём)."""
+    чтобы в выдачу попадали только агенты этого теста (короткие аренды чужих — 2 с — ждём).
+    Агенты, чья сессия станет «завершённой» уже во время теста (реплика моложе паузы сессии —
+    захват их пока не выдаёт), паркуются арендой на 2 мин напрямую, без расхода попытки: иначе
+    исход зависел бы от того, какие модули шли перед этим тестом (0022)."""
+    async with engine.begin() as c:
+        await c.execute(
+            text(
+                "UPDATE agents SET memory_lease_token = gen_random_uuid(), "
+                "memory_lease_kind = 'extract', memory_lease_at = now(), "
+                "memory_lease_until = now() + interval '2 minutes' "
+                "WHERE memory_lease_token IS NULL OR memory_lease_until < now()"
+            )
+        )
     wsm = make_sessionmaker(engine)
     for n in range(2):
         for _ in range(100):
@@ -943,9 +956,11 @@ async def test_memory_rejected_key_real_db_probe_one_and_one_attempt_per_pause(
 ) -> None:
     """АР-49 п.5, Б-92 (настоящая БД, настоящее извлечение, модель-заглушка): ключ отклонён —
     остаток пачки без вызовов модели, на паузе захватов нет; после паузы — пробный захват одной
-    задачи; за паузу попыток — не больше одной на задачу (всего +1 за пробу); сбой сети на
-    пробе ``paused`` не снимает; ответ модели — снимает, счётчик задачи обнуляется, затем —
-    полные пачки, всё извлечено."""
+    задачи. С 0022 (``memory_release``, Б-92) аренда задачи с отклонённым ключом и не начатых
+    задач пачки снимается без расхода попытки: пока ключ отклонён, счётчики не растут (до 0022 —
+    не больше одной попытки на задачу за паузу). Сбой сети на пробе ``paused`` не снимает и
+    попытку расходует (это не ошибка настройки); ответ модели — снимает, счётчик задачи
+    обнуляется, затем — полные пачки, всё извлечено."""
     from sqlalchemy import text
 
     from app.ai.llm import LLMUnavailable
@@ -1011,30 +1026,30 @@ async def test_memory_rejected_key_real_db_probe_one_and_one_attempt_per_pause(
     out = await w.run_once()
     assert [(o.status, o.error) for o in out] == [("error", "auth")]
     assert (limits, claimed, model.calls) == ([10], [3], 1)
-    assert sorted((await attempts()).values()) == [1, 1, 1]
+    # Б-92: и задача с отказом, и две не начатые — аренда снята, попытка возвращена.
+    assert sorted((await attempts()).values()) == [0, 0, 0]
     assert state() == ("paused", "auth") and not check(path, max_age_s=60)[0]
     # 2. На паузе — ни захвата, ни вызова модели.
     for _ in range(3):
         assert await w.run_once() == []
     assert (limits, model.calls) == ([10], 1)
-    # 3. Пауза прошла — проба одной задачи, снова auth: +1 попытка всего.
+    # 3. Пауза прошла — проба одной задачи, снова auth: попытка возвращена (0 всего).
     await asyncio.sleep(pause.total_seconds() + 0.05)
     before = await attempts()
     out = await w.run_once()
     after = await attempts()
     assert [(o.status, o.error) for o in out] == [("error", "auth")]
     assert (limits[-1], claimed[-1], model.calls) == (1, 1, 2)
-    assert sum(after.values()) - sum(before.values()) == 1
-    assert all(after[a] - before[a] <= 1 for a in mine)
+    assert after == before
     assert state() == ("paused", "auth")
-    # 4. Следующая проба — модель недоступна (сеть): ключ не подтверждён, ``paused`` держится.
+    # 4. Следующая проба — модель недоступна (сеть): ключ не подтверждён, ``paused`` держится;
+    # сеть — не настройка: аренда не снимается, попытка пробной задачи засчитана (+1).
     await asyncio.sleep(pause.total_seconds() + 0.05)
     out = await w.run_once()
     assert [(o.status, o.error) for o in out] == [("error", "unavailable")]
     assert (limits[-1], claimed[-1], model.calls) == (1, 1, 3)
     assert state() == ("paused", "auth") and not check(path, max_age_s=60)[0]
-    # За три паузы (три окна) у каждой задачи — не больше одной попытки за окно: ≤ 1 + 2.
-    assert max((await attempts()).values()) <= 3
+    assert sorted((await attempts()).values()) == [0, 0, 1]
     # 5. Модель ответила: проба удачна — ``ok``, счётчик этой задачи обнулён; затем полная пачка.
     await asyncio.sleep(lease.total_seconds() + 0.05)
     out = await w.run_once()

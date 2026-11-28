@@ -926,6 +926,7 @@ APP_FUNCS = [
     "app_has_access()",  # 0017
     "app_subscription_start_trial(integer)",  # 0017
     "app_subscription_create_invoice(character varying, integer, integer, interval)",  # 0017
+    "app_resend_message(uuid)",  # 0022: «Отправить снова» (Б-86, АР-56)
 ]
 # 0017, задача 4.4: функции бота платежей (pre_checkout, зачисление, возврат); с 0019 (АР-50 п.7)
 # EXECUTE — только у feelings_billing, у feelings_app снят.
@@ -953,6 +954,7 @@ PIPELINE_FUNCS = [
     "pipeline_withhold_leased(uuid, uuid, character varying, safety_event_type[], "
     "safety_event_type, safety_event_type[])",  # 0014: с типом кризиса; 0021: с набором
     "pipeline_notify_release(uuid, uuid, interval, boolean)",  # 0015, раунд 1 задачи 3.5
+    "memory_release(uuid, boolean)",  # 0022: снятие аренды памяти (Б-92, АР-49 п.5)
 ]
 # Б-83, 0016 (АР-48): функции конвейера без проверки аренды и 4-аргументная обёртка сняты.
 REMOVED_PIPELINE_FUNCS = [

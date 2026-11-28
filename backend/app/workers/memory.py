@@ -19,14 +19,15 @@
   ``auth``/``quota``/``config``/``model_not_found`` — «сервис не настроен», как выключатель
   конвейера АР-45 п.2; A8 р.1 MINOR-2): пауза воркера на ``pause`` — новое не захватывается,
   остаток пачки не обрабатывается (вызовов модели нет), пульс ``paused`` (unhealthy). После паузы
-  — **пробный захват одной задачи**; ``paused`` держится, пока модель не ответит. Попытки:
-  функции снятия аренды у памяти нет (захват сам прибавляет попытку), поэтому за паузу расходуется
-  не больше одной попытки у задач, захваченных до отказа, и по одной у пробной; успех обнуляет
-  счётчик. Пока ключ отклонён, очередь попытки не расходует.
+  — **пробный захват одной задачи**; ``paused`` держится, пока модель не ответит. Попытки
+  (Б-92, миграция 0022): аренда задачи, на которой модель отклонила ключ, и захваченных, но не
+  начатых задач пачки снимается ``memory_release(…, count_attempt=false)`` — пока ключ отклонён,
+  попытки не расходуются и задачи не уходят в ``skipped``; сбой снятия — аренда истечёт сама (не
+  больше одной попытки за окно аренды, как до 0022).
 - **Остановка** (SIGTERM; ревью р.1 MINOR-1): ``stop`` проверяется перед каждым захватом и
   между задачами пачки — новое (в том числе сжатие) не захватывается, начатая задача
-  дорабатывается; оставшиеся захваченные — до истечения аренды (у memory нет
-  ``stop_grace_period``: Docker ждёт 10 с).
+  дорабатывается; аренда оставшихся захваченных снимается без расхода попытки (0022), их
+  возьмёт следующий процесс (у memory нет ``stop_grace_period``: Docker ждёт 10 с).
 
 Запуск: ``python -m app.workers.memory``; БД — ``FEELINGS_WORKER_DATABASE_URL`` (роль входа —
 член ``feelings_worker`` и ``feelings_app``, NOINHERIT; Б-69 — инфраструктура)."""
@@ -36,7 +37,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable
+import uuid
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Literal
@@ -121,8 +123,10 @@ class MemoryWorker:
     def _blocked(self, stop: asyncio.Event | None) -> bool:
         return self.paused or (stop is not None and stop.is_set())
 
-    def _note(self, result: memory.Outcome) -> None:
+    async def _note(self, result: memory.Outcome, claim: object) -> None:
         if result.status == "error" and result.error in PAUSE_KINDS:
+            # Б-92: задача не виновата в настройке — аренда снимается без расхода попытки.
+            await self._release([claim])
             pause_s = self.settings.pause.total_seconds()
             if not self.paused:
                 logger.error("memory paused: model %s, resume in %ds", result.error, int(pause_s))
@@ -151,7 +155,7 @@ class MemoryWorker:
         self._pulse()
         for n, claim in enumerate(extractions):
             if self._blocked(stop):
-                self._left(len(extractions) - n)
+                await self._left(extractions[n:])
                 return out
             out.append(
                 await self._guard(
@@ -168,7 +172,7 @@ class MemoryWorker:
                     ),
                 )
             )
-            self._note(out[-1])
+            await self._note(out[-1], claim)
         if self._blocked(stop):
             return out
         compactions = await mw.claim_compaction(
@@ -177,7 +181,7 @@ class MemoryWorker:
         self._pulse()
         for n, comp in enumerate(compactions):
             if self._blocked(stop):
-                self._left(len(compactions) - n)
+                await self._left(compactions[n:])
                 return out
             out.append(
                 await self._guard(
@@ -194,13 +198,30 @@ class MemoryWorker:
                     ),
                 )
             )
-            self._note(out[-1])
+            await self._note(out[-1], comp)
         return out
 
-    @staticmethod
-    def _left(n: int) -> None:
-        """Захваченные, но не начатые задачи (остановка или пауза): аренда истечёт сама."""
-        logger.warning("memory: %d claimed jobs left until lease expiry", n)
+    async def _left(self, claims: Sequence[object]) -> None:
+        """Захваченные, но не начатые задачи (остановка или пауза): аренда снимается без расхода
+        попытки (0022, Б-92) — задачу сразу возьмёт следующий проход или процесс."""
+        logger.warning("memory: %d claimed jobs released unstarted", len(claims))
+        await self._release(claims)
+
+    async def _release(self, claims: Sequence[object]) -> None:
+        """``memory_release(token, false)`` для каждой задачи. Сбой (БД недоступна) проход не
+        роняет: аренда истечёт сама. В журнал — только вид ошибки и счётчик."""
+        lost = 0
+        for claim in claims:
+            token = getattr(claim, "token", None)
+            if not isinstance(token, uuid.UUID):
+                continue
+            try:
+                await mw.release(self.worker_sm, token, count_attempt=False)
+            except Exception as exc:
+                lost += 1
+                logger.warning("memory: lease release failed: %s", type(exc).__name__)
+        if lost:
+            logger.warning("memory: %d leases left until expiry", lost)
 
     async def _guard(
         self, kind: Literal["extract", "compact"], job: Awaitable[memory.Outcome]

@@ -146,6 +146,30 @@ async def get(
     return _row(keys, row)
 
 
+_OPEN_DRAFTS = (
+    "SELECT md.id, md.text_enc, md.version, md.status::text AS status, md.reply_to_id "
+    "FROM message_drafts md JOIN agents a ON a.id = md.agent_id "
+    "JOIN users u ON u.id = a.user_id "
+    "WHERE a.user_id = :u AND u.deleted_at IS NULL AND md.status = 'draft' "
+    "ORDER BY COALESCE(md.updated_at, md.created_at) DESC, md.id DESC LIMIT :n"
+)
+
+
+async def list_open(
+    sm: async_sessionmaker[AsyncSession], keys: Keyring, user_id: uuid.UUID, *, limit: int
+) -> list[DraftRow]:
+    """Незавершённые (``draft``) черновики своего агента, последние изменённые первыми
+    (``GET /drafts?status=draft``; карточка 3.4, предложение A1 № 3, MINOR-5). RLS
+    ``drafts_select`` и явный отбор по владельцу: чужих нет. Нерасшифрованные возвращаются с
+    ``text = None`` (код — ``unavailable``): API их не показывает, как ``GET /drafts/{id}``
+    (Б-79)."""
+    if not 1 <= limit <= 50:
+        raise ValueError("limit")
+    async with user_scope(sm, user_id) as s:
+        rows = (await s.execute(text(_OPEN_DRAFTS), {"u": user_id, "n": limit})).all()
+    return [_row(keys, r) for r in rows]
+
+
 async def edit(
     sm: async_sessionmaker[AsyncSession],
     keys: Keyring,

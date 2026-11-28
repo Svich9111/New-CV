@@ -563,10 +563,11 @@ _APP = ("accept_invite", "couple_feed", "couple_feed_page", "couple_members", "c
         "find_invite", "has_access", "is_active_member", "is_member", "issue_invite",
         "kb_nearest", "leave_couple", "mark_read", "memory_compaction_done",
         "memory_extraction_done", "memory_forgotten", "memory_nearest", "read_original",
-        "send_draft", "set_memory_embedding", "subscription_create_invoice",
+        "resend_message", "send_draft", "set_memory_embedding", "subscription_create_invoice",
         "subscription_start_trial", "subscription_status", "upsert_user")  # fmt: skip
 _WORKER = ("kb_add_chunk", "kb_claim_index", "kb_fail_index", "kb_finish_index", "kb_read_source",
            "kb_set_chunk_embedding", "memory_claim_compaction", "memory_claim_extraction",
+           "memory_release",
            "pipeline_claim", "pipeline_claim_notify", "pipeline_deliver_leased",
            "pipeline_notify_done", "pipeline_notify_release", "pipeline_read", "pipeline_release",
            "pipeline_withhold_leased")  # fmt: skip

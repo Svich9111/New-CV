@@ -23,6 +23,11 @@
 409 ``conflict_retry``; под ключом другой текст — 422), первое событие потока — ``accepted``.
 Без ключа — всё как раньше (``accepted`` не отдаётся).
 
+«Ответить с агентом» (ТЗ §4.4 п.5; Б-8, 0022): ``about_message_id`` — входящее, которое агент
+разбирает. Не доставленное владельцу сообщение текущей пары — 422 ``bad_reply_target`` до
+сохранения реплики. Входящее хранится у реплики и входит в контекст §6.1 п.6 с пометкой
+``focus`` (``build_context(about=…)``); под ключом АР-51 оно — часть реплики, как текст.
+
 Отключение клиента (и на шагах 3–4, и во время потока) отменяет все вызовы модели и дожидается
 их: шаги 3–4 идут задачей, которую снимает наблюдатель ``http.disconnect``; поток — задача-
 производитель, которую отменяет ответ ``EventStreamResponse``, а ``aclosing`` закрывает
@@ -71,7 +76,7 @@ from app.db import RETRYABLE_SQLSTATES, sqlstate
 from app.errors import AppError
 from app.help import help_contacts
 from app.repositories import chat as chat_repo
-from app.repositories.chat import FeedPosition, OwnerGone
+from app.repositories.chat import BadAboutMessage, FeedPosition, OwnerGone
 from app.schemas import ChatMessage, ChatMessageRequest, ChatPage, UnavailableText
 
 router = APIRouter(tags=["chat"])
@@ -468,10 +473,12 @@ async def _prepare(
     conversation_id: uuid.UUID,
     body: str,
     upto: FeedPosition | None = None,
+    about: uuid.UUID | None = None,
 ) -> _Prepared:
     """Шаг 3: модели, сборка контекста §6.1 и классификатор. Ошибка сборки не лишает реплику
     второй линии: классификатор видит хотя бы её саму (кризисный ответ — всегда, §9.3).
-    ``upto`` — ответ на реплику, сохранённую раньше (повтор с ключом): контекст — до неё."""
+    ``upto`` — ответ на реплику, сохранённую раньше (повтор с ключом): контекст — до неё.
+    ``about`` — входящее «Ответить с агентом» (0022): в контексте с пометкой ``focus``."""
     out = _Prepared()
     try:
         out.models = await rt.agent_models(settings)
@@ -491,6 +498,7 @@ async def _prepare(
             budget=rt.budget,
             prompt_set=rt.prompt_set,
             upto=upto,
+            about=about,
         )
     except OwnerGone as exc:
         raise unauthorized() from exc
@@ -770,12 +778,19 @@ async def post_message(
     rt = runtime(request)
     started = time.monotonic()
     key = payload.client_message_id
+    about = payload.about_message_id
     if key is not None:
-        return await _post_keyed(request, rt, payload.text, key, user_id, sm, keys, settings)
+        return await _post_keyed(
+            request, rt, payload.text, key, user_id, sm, keys, settings, about=about
+        )
     try:
-        conversation_id, turn_id = await chat_repo.add_owner_turn(sm, keys, user_id, payload.text)
+        conversation_id, turn_id = await chat_repo.add_owner_turn(
+            sm, keys, user_id, payload.text, about=about
+        )
     except OwnerGone as exc:
         raise unauthorized() from exc
+    except BadAboutMessage as exc:
+        raise _bad_about() from exc
     except DBAPIError as exc:
         if sqlstate(exc) in RETRYABLE_SQLSTATES:
             raise  # 409 conflict_retry (АР-24): ничего не сохранено, повтор безопасен
@@ -785,7 +800,7 @@ async def post_message(
     try:
         prep = await until_disconnect(
             request.receive,
-            _prepare(rt, settings, sm, keys, user_id, conversation_id, payload.text),
+            _prepare(rt, settings, sm, keys, user_id, conversation_id, payload.text, about=about),
         )
     except ClientGone:
         logger.info("chat reply: event=client_gone stage=prepare")
@@ -800,6 +815,11 @@ async def post_message(
         rt, sm, keys, user_id, conversation_id, payload.text, prep, _Outcome(started), turn_id
     )
     return EventStreamResponse(reply.produce, settings.chat_keepalive_s)
+
+
+def _bad_about() -> AppError:
+    logger.info("chat reply: event=bad_reply_target")
+    return AppError(422, "bad_reply_target", "Ответить можно только на полученное сообщение")
 
 
 def _rate_limited(decision: LimitDecision) -> JSONResponse:
@@ -828,21 +848,27 @@ async def _post_keyed(
     sm: async_sessionmaker[AsyncSession],
     keys: Keyring,
     settings: Settings,
+    *,
+    about: uuid.UUID | None = None,
 ) -> Response:
     """Реплика с ключом идемпотентности ``client_message_id`` (АР-51). Повтор с тем же ключом
     новой реплики не создаёт: ответ сохранён — он же потоком (``_replay``); реплика без ответа —
     ответ на неё (контекст — до неё); ответ готовит другой запрос — 409 ``conflict_retry``;
-    под ключом другой текст — 422. Дальше — тот же порядок, что без ключа; лимит за реплику
+    под ключом другой текст или другое входящее ``about`` (0022) — 422 ``validation_error``;
+    новая реплика о недоставленном входящем — 422 ``bad_reply_target``. Дальше — тот же
+    порядок, что без ключа; лимит за реплику
     засчитывается один раз (``limit_charged``); событие безопасности по реплике — тоже один раз
     (``safety_recorded``, 0020). Аренда ответа снимается на любом исходе — до ответа 429 и до
     конца потока (``_LeaseRelease``)."""
     started = time.monotonic()
     try:
         turn = await chat_repo.accept_owner_turn(
-            sm, keys, user_id, body, key, lease_s=rt.reply_lease_s
+            sm, keys, user_id, body, key, lease_s=rt.reply_lease_s, about=about
         )
     except OwnerGone as exc:
         raise unauthorized() from exc
+    except BadAboutMessage as exc:
+        raise _bad_about() from exc
     except DBAPIError as exc:
         # 23505 — одновременная вставка того же ключа (страховка индекса 0018): как 40P01.
         if sqlstate(exc) in RETRYABLE_SQLSTATES or sqlstate(exc) == "23505":
@@ -875,6 +901,7 @@ async def _post_keyed(
                     turn.conversation_id,
                     text,
                     turn.position if replayed else None,
+                    about=turn.about,
                 ),
             )
         except ClientGone:
@@ -1059,6 +1086,7 @@ async def get_messages(
             client_message_id=r.client_message_id if r.author == "owner" else None,
             reply_to=r.reply_to_id if r.author == "agent" else None,
             crisis=r.crisis and r.author == "agent",
+            about_message_id=r.about_message_id if r.author == "owner" else None,
         )
         for r in rows
     ]

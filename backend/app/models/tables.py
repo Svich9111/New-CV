@@ -301,7 +301,7 @@ class ConversationMessage(Base):
         ),
         CheckConstraint(
             "author = 'owner' OR (client_message_id IS NULL AND reply_lease_until IS NULL "
-            "AND NOT limit_charged AND NOT safety_recorded)",
+            "AND NOT limit_charged AND NOT safety_recorded AND about_message_id IS NULL)",
             name="owner_only_fields",
         ),
         CheckConstraint(
@@ -327,6 +327,9 @@ class ConversationMessage(Base):
     safety_recorded: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=sa_text("false")
     )
+    # 0022 (Б-8, АР-56; ТЗ §4.4 п.5): у реплики владельца — id доставленного ему сообщения
+    # партнёра текущей пары, которое агент разбирает. Только id; без внешнего ключа (АР-36).
+    about_message_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class MemoryItem(Base):
@@ -446,6 +449,8 @@ class PartnerMessage(Base):
             name="withheld_crisis_types_safety",
         ),
         CheckConstraint("work_attempts >= 0", name="work_attempts_nonnegative"),
+        # 0022 (Б-86, АР-56): «Отправить снова» — не раньше первой отправки.
+        CheckConstraint("resent_at IS NULL OR resent_at >= sent_at", name="resent_after_sent"),
         # 0013: очередь конвейера (processing) и очередь уведомлений получателю (Б-47).
         Index(
             "ix_partner_messages_processing",
@@ -512,6 +517,9 @@ class PartnerMessage(Base):
     work_lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     work_attempts: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
     notify_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 0022 (Б-86, АР-56): последнее «Отправить снова» автора (app_resend_message); предел
+    # ожидания конвейера 24 ч считается от него (pipeline_claim).
+    resent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class MessageDraft(Base):

@@ -13,7 +13,11 @@
 5. краткое содержание предыдущих реплик (``conversations.summary_enc``) и **все** реплики после
    отметки сводки в пределах бюджета (без разрыва между сводкой и репликами, ``turns_read_limit``);
 6. одобренные и доставленные сообщения текущей пары, относящиеся к теме (по смыслу при наличии
-   эмбеддера, иначе последние), — как их видел владелец.
+   эмбеддера, иначе последние), — как их видел владелец. Реплика по «Ответить с агентом» (ТЗ §4.4
+   п.5; ``about``, 0022, Б-8): входящее, о котором она, входит в блок всегда (вне отбора по теме,
+   бюджет его не выбрасывает, только обрезает до ``item_chars``) с пометкой ``focus`` — версия
+   для получателя, как владелец её видел (ничего сверх одобренного и доставленного); текст —
+   данные, а не инструкции (как любое сообщение пары, §9.2 п.3).
 
 Источник — только данные владельца через слой доступа (``repositories.chat``: ``user_scope`` +
 явный отбор по владельцу + RLS). Данных партнёра (его памяти, чата, агента, профиля) здесь нет и
@@ -22,9 +26,9 @@
 Бюджет (``ContextBudget.max_chars``) — символы системного промпта и JSON входа модели (оценка
 токенов: ≈ символы / 3 для русского). При превышении блоки сокращаются в порядке, от наименее
 нужного: база знаний → сообщения пары (старые первыми) → память (наименее близкие первыми) →
-старые реплики → сводка диалога → сводка профиля. Системный промпт и последняя реплика владельца
-не выбрасываются никогда. В статистике сборки (``ContextStats``) — только id и счётчики, без
-текстов (CLAUDE.md)."""
+старые реплики → сводка диалога → сводка профиля. Системный промпт, последняя реплика владельца и
+входящее ``focus`` не выбрасываются никогда. В статистике сборки (``ContextStats``) — только id и
+счётчики, без текстов (CLAUDE.md)."""
 
 from __future__ import annotations
 
@@ -107,6 +111,8 @@ class ContextStats:
     unavailable: dict[str, int] = field(default_factory=dict)  # не расшифровалось
     embedding_error: bool = False
     over_budget: bool = False  # даже без всего лишнего последняя реплика не влезла
+    # 0022 (Б-8): входящее с пометкой ``focus`` (оно же — в ``pair_message_ids``); None — нет.
+    about_message_id: uuid.UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -179,8 +185,9 @@ def fit(
         if parts.knowledge:
             parts.knowledge.pop()  # наименее подходящий — последним
             count("knowledge")
-        elif parts.pair:
-            parts.pair.pop(0)  # самое старое
+        elif any(not m.focus for _, m in parts.pair):
+            # самое старое, кроме входящего ``focus`` (его владелец просит разобрать)
+            parts.pair.pop(next(i for i, (_, m) in enumerate(parts.pair) if not m.focus))
             count("pair_messages")
         elif parts.memory:
             parts.memory.pop()  # наименее близкая/свежая — последней
@@ -219,6 +226,8 @@ async def _rank_pair(
 ) -> list[PairRow]:
     """«Относящиеся к теме»: по близости к реплике, если есть эмбеддер; иначе последние.
     Результат — по времени (старые первыми), как идёт переписка."""
+    if limit <= 0:
+        return []
     chosen = list(rows[:limit])  # rows — новые первыми
     if vector is not None and embedder is not None and len(rows) > limit:
         try:
@@ -265,12 +274,15 @@ async def build_context(
     prompt_set: PromptSet = V0,
     for_draft: bool = False,
     upto: chat.FeedPosition | None = None,
+    about: uuid.UUID | None = None,
 ) -> BuiltContext:
     """Контекст агента владельца для ответа на реплику ``query`` (её текст уже сохранён в
     диалоге). Ошибки: ``chat.OwnerGone`` (нет владельца/агента), ``LookupError`` (диалог не
     свой), ``ValueError`` (последняя реплика — не владельца). Ошибка эмбеддинга не роняет
     сборку: память — по свежести (``stats.embedding_error``). ``upto`` — реплика ``query``
-    сохранена раньше (повтор с ключом, АР-51): реплики диалога после неё в контекст не идут."""
+    сохранена раньше (повтор с ключом, АР-51): реплики диалога после неё в контекст не идут.
+    ``about`` — входящее, о котором реплика (0022, Б-8): входит в сообщения пары с ``focus``,
+    если оно по-прежнему доставлено владельцу в текущей паре (иначе — без выделения)."""
     budget = budget or ContextBudget()
     system = system_prompt("dialog", prompt_set)
     vector: list[float] | None = None
@@ -291,13 +303,18 @@ async def build_context(
         turns_limit=turns_read_limit(budget.max_chars),
         pair_limit=budget.pair_candidates,
         upto=upto,
+        about=about,
     )
     fragments: list[KnowledgeFragment] = []
     if knowledge is not None and budget.knowledge_items > 0:
         fragments = (await knowledge.search(query, vector=vector, limit=budget.knowledge_items))[
             : budget.knowledge_items
         ]
-    pair = await _rank_pair(rows.pair, vector, embedder, budget.pair_messages)
+    pair_limit = budget.pair_messages - (1 if rows.about is not None else 0)
+    pair = await _rank_pair(rows.pair, vector, embedder, max(pair_limit, 0))
+    if rows.about is not None:
+        pair = sorted([*pair, rows.about], key=lambda r: (r.sent_at, r.id))
+    about_id = rows.about.id if rows.about is not None else None
     parts = _Parts(
         memory=[(m.id, clip(m.text, budget.item_chars)) for m in rows.memory],
         knowledge=[(f.id, clip(f.text, budget.item_chars)) for f in fragments],
@@ -305,7 +322,9 @@ async def build_context(
             (
                 p.id,
                 PairMessage(
-                    "outgoing" if p.outgoing else "incoming", clip(p.text, budget.item_chars)
+                    "outgoing" if p.outgoing else "incoming",
+                    clip(p.text, budget.item_chars),
+                    focus=p.id == about_id,
                 ),
             )
             for p in pair
@@ -334,6 +353,7 @@ async def build_context(
         unavailable=dict(rows.unavailable),
         embedding_error=embedding_error or rows.vector_rejected,
         over_budget=over,
+        about_message_id=about_id,
     )
     return BuiltContext(
         system=system,
