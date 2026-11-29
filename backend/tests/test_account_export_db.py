@@ -18,8 +18,9 @@ from app.core import crypto
 from app.core.crypto import Keyring, generate_key_entry, parse_keyring
 from app.db import user_scope
 from tests import _pipeline_helpers as pipeline
+from tests._couple_kit import _couple
 from tests.conftest import alembic
-from tests.test_account_delete import Person, _couple, _person, _send_encrypted
+from tests.test_account_delete import Person, _person, _send_encrypted
 from tests.test_couple_functions import SM, _call, _sqlstate
 
 EXPORT = "SELECT * FROM app_export_partner_messages()"

@@ -39,8 +39,9 @@ from app.db import make_sessionmaker, user_scope
 from app.repositories import account, chat, couples, texts
 from app.repositories import memory_work as mw
 from app.workers.memory import MemoryWorker, WorkerSettings
+from tests._couple_kit import _couple
 from tests.conftest import TEST_FINGERPRINT_KEY, TEST_FP
-from tests.test_account_delete import _couple, _send_encrypted
+from tests.test_account_delete import _send_encrypted
 from tests.test_account_export_db import _deliver, _withhold
 from tests.test_couple_functions import ONBOARDED, SM
 

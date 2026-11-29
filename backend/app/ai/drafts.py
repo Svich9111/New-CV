@@ -28,6 +28,7 @@ import uuid
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai import chat, crisis
@@ -41,6 +42,7 @@ from app.ai.prompts import V0, PromptSet
 from app.ai.quotes import QuoteIndex, find_quote
 from app.core.crypto import Keyring
 from app.core.fingerprint import normalize
+from app.db import sqlstate
 from app.repositories import chat as chat_repo
 from app.repositories import texts
 
@@ -241,6 +243,13 @@ async def generate_draft(
         )
     except texts.NoActiveCouple:
         raise DraftError("couple_not_active") from None
+    except DBAPIError as exc:
+        # A8-0022-4: агент — свой (``own_agent_id`` выше), поэтому отказ ``drafts_insert`` (42501)
+        # значит одно — владелец удалил аккаунт, пока шла модель: 401, как до модели. Прочее — как
+        # есть.
+        if sqlstate(exc) == "42501":
+            raise DraftError("owner_gone") from None
+        raise
     return _result(result, draft_id, 1, reply_to_id, log)
 
 

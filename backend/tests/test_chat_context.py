@@ -35,10 +35,11 @@ from app.core.crypto import Keyring, generate_key_entry, parse_keyring
 from app.db import user_scope
 from app.repositories import chat, couples, texts
 from app.repositories.chat import HistorySummary, OwnerGone
+from tests._couple_kit import _couple
 
 # 2.4 (A3): отпечаток записи памяти обязателен (Б-68) — выдуманный ключ тестов.
 from tests.conftest import TEST_FP
-from tests.test_account_delete import _couple, _send_encrypted
+from tests.test_account_delete import _send_encrypted
 from tests.test_account_export_db import _deliver, _withhold
 from tests.test_couple_functions import ONBOARDED, SM
 

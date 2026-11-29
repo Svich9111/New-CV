@@ -20,7 +20,7 @@ from app.ai.models import AgentModels
 from app.ai.stub import ScriptedProvider
 from app.core import crypto
 from app.repositories import chat, texts
-from tests.test_account_delete import _couple
+from tests._couple_kit import _couple
 from tests.test_chat_context import KEYS, P, person, world
 from tests.test_couple_functions import SM
 

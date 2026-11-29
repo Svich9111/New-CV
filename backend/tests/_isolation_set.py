@@ -27,7 +27,8 @@ from __future__ import annotations
 # 0022 р.2 (A1, исправления): +2 — A8-0022-3 (пара сменилась, пока шла модель) и черновик без пары.
 # 0022 р.3 (A8): +12 — смена пары в любой момент после запоминания (5), повторная пара с тем же
 # партнёром, удаление аккаунта партнёра и новая пара, черновик без пары в любом статусе (5).
-ISOLATION_MIN = 381
+# 0022 р.3 (A1, MINOR-R3-3): +1 — пара, запомненная до модели, та же, что ставит черновику триггер.
+ISOLATION_MIN = 382
 
 ISOLATION_SET: dict[str, int] = {
     # RLS: личные таблицы видит только владелец; партнёр, бывший, посторонний, аноним — нет
@@ -126,4 +127,7 @@ ISOLATION_SET: dict[str, int] = {
     "tests/test_0022_r3_a8.py::test_repair_with_same_partner_while_model_runs_is_409": 1,
     "tests/test_0022_r3_a8.py::test_partner_deletes_account_and_new_couple_while_model_runs_is_409": 1,
     "tests/test_0022_r3_a8.py::test_coupleless_draft_any_status_refused_alone_pending_and_paired": 5,
+    # 0022 р.3 (A1, ревью MINOR-R3-3): сверка пары A8-0022-3 держится на том, что «текущую
+    # активную пару» слой и триггер выбирают одинаково
+    "tests/test_drafts_couple.py::test_current_couple_matches_trigger_in_every_state": 1,
 }

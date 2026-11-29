@@ -25,7 +25,8 @@ from app.ai.stub import ScriptedProvider, ScriptedStreamProvider, json_chunks
 from app.db import user_scope
 from app.repositories import chat
 from app.repositories.chat import HistorySummary
-from tests.test_account_delete import _couple, _send_encrypted
+from tests._couple_kit import _couple
+from tests.test_account_delete import _send_encrypted
 from tests.test_account_export_db import _deliver
 from tests.test_chat_context import KEYS, P, owner_says, person
 from tests.test_chat_stream import ANSWER, CTX, TURNS, SlowSafety, models, provider

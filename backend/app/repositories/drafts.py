@@ -226,7 +226,17 @@ async def reject(
         seen = (await s.execute(text(_DRAFT), {"d": draft_id, "u": user_id})).one_or_none()
         if seen is not None and seen.status == "rejected":
             return
-        row = await _locked(s, user_id, draft_id)
+        try:
+            row = await _locked(s, user_id, draft_id)
+        except NotEditable:
+            # Одновременный повтор (A8-0022-5, ревью MINOR-R3-1): первый запрос отклонил черновик,
+            # пока второй ждал ``FOR UPDATE``; перепроверка строки по ``drafts_update`` её уже не
+            # отдаёт. Перечитываем тем же ``_DRAFT`` (свой черновик текущей пары — чужой или
+            # прежней пары сюда не попадает): ``rejected`` — повтор, 204, остальное — 409.
+            again = (await s.execute(text(_DRAFT), {"d": draft_id, "u": user_id})).one_or_none()
+            if again is not None and again.status == "rejected":
+                return
+            raise
         if row.status != "draft":
             raise NotEditable
         await s.execute(

@@ -14,6 +14,8 @@
   `couple_not_active`; без пары слой черновик не создаёт, черновик без пары (NULL) — «не эта
   пара» (раунд 2, ревью MINOR-A);
 - отклонённый черновик приложение не открывает снова (политика `drafts_update`, A8 р.2);
+- «текущую активную пару» слой (`current_couple_id`, `CURRENT_DRAFT_COUPLE`) и триггер выбирают
+  одинаково (ревью р.3, MINOR-R3-3);
 - в журналах нет текстов и id.
 
 Модель — заглушка; данные выдуманные."""
@@ -34,6 +36,7 @@ from app.ai.models import AgentModels
 from app.core import crypto
 from app.db import sqlstate, user_scope
 from app.repositories import texts
+from tests.test_couple_api import LINK_RE
 from tests.test_drafts_api import (
     DRAFTS,
     Env,
@@ -393,3 +396,58 @@ async def test_closed_draft_not_reopened_by_app(env: Env) -> None:
         assert (reopened.rowcount, retexted.rowcount, locked) == (0, 0, [])
         assert len(seen) == 1  # читать свой отклонённый можно, менять — нет
         assert await _draft_row(env, draft) == before
+
+
+async def test_current_couple_matches_trigger_in_every_state(env: Env) -> None:
+    """Ревью 0022 р.3, MINOR-R3-3: «текущая активная пара» выбирается одинаково в трёх местах —
+    ``texts.current_couple_id`` (запоминается до модели, A8-0022-3), триггер
+    ``message_drafts_couple`` (ставит пару черновику, эталон) и ``texts.CURRENT_DRAFT_COUPLE``
+    (отбор «черновик этой пары» в слое). Во всех состояниях — нет пары, ожидающая пара, активная
+    (у обоих участников), после выхода, новая пара — ``current_couple_id`` равен
+    ``RETURNING couple_id`` вставки, а ``CURRENT_DRAFT_COUPLE`` верно ровно для черновиков этой
+    пары."""
+    anna, igor = await _person(env, "Анна", "Игорь"), await _person(env, "Игорь", "Анна")
+    vera = await _person(env, "Вера", "Анна")
+    drafts: dict[uuid.UUID, uuid.UUID | None] = {}  # черновик → пара по триггеру
+
+    async def check(user: U, state: str, *, paired: bool) -> uuid.UUID | None:
+        current = await texts.current_couple_id(env.sm, user.id)
+        assert (current is not None) == paired, state
+        assert current == await _couple_of(env, user), state
+        d = await texts.create_draft(
+            env.sm, env.keys, user.id, await _agent(env, user), env.mark(state),
+            require_couple=False,
+        )  # fmt: skip
+        drafts[d] = (await _draft_row(env, d)).couple_id
+        assert drafts[d] == current, state  # триггер выбрал ту же пару
+        agent = await _agent(env, user)
+        async with user_scope(env.sm, user.id) as s:
+            rows = (
+                await s.execute(
+                    text("SELECT md.id, COALESCE(" + texts.CURRENT_DRAFT_COUPLE + ", false) AS cur "
+                         "FROM message_drafts md JOIN agents a ON a.id = md.agent_id "
+                         "WHERE md.agent_id = :a"), {"a": agent},
+                )
+            ).all()  # fmt: skip
+        got = {uuid.UUID(str(r.id)): bool(r.cur) for r in rows}
+        want = {k: current is not None and v == current for k, v in drafts.items() if k in got}
+        assert got == want, state
+        return current
+
+    assert await check(anna, "нет пары", paired=False) is None
+    resp = await env.client.post("/api/v1/couple", headers=anna.headers)
+    assert resp.status_code == 201, resp.text
+    assert await check(anna, "ожидающая", paired=False) is None
+    match = LINK_RE.match(resp.json()["link"])
+    assert match
+    accepted = await env.client.post(
+        f"/api/v1/invites/{match.group(1)}/accept", headers=igor.headers
+    )
+    assert accepted.status_code == 200, accepted.text
+    first = await check(anna, "активная", paired=True)
+    assert await check(igor, "активная-партнёр", paired=True) == first
+    assert (await env.client.post(LEAVE, headers=igor.headers)).status_code == 204
+    assert await check(anna, "после выхода", paired=False) is None
+    await _pair(env, anna, vera)
+    second = await check(anna, "новая пара", paired=True)
+    assert second is not None and second != first

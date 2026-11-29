@@ -21,6 +21,7 @@ from app.core.crypto import Keyring, generate_key_entry, parse_keyring
 from app.db import user_scope
 from app.repositories import texts
 from tests import _pipeline_helpers as pipeline
+from tests._couple_kit import _couple
 from tests.conftest import alembic
 from tests.test_couple_functions import (
     ACCEPT,
@@ -128,15 +129,6 @@ async def _draft_into_couple(engine: AsyncEngine, *people: Person) -> None:
                 )
             ).scalar_one()  # fmt: skip
             assert couple is not None, "нет активной пары"
-
-
-async def _couple(sm: SM, initiator: Person, partner: Person) -> tuple[uuid.UUID, bytes]:
-    """Активная пара через функции: initiator создаёт и выдаёт ссылку, partner принимает."""
-    couple = uuid.UUID(str(await _call(sm, initiator.user_id, CREATE)))
-    token = _token()
-    await _call(sm, initiator.user_id, "SELECT app_issue_invite(:h)", h=token)
-    await _call(sm, partner.user_id, ACCEPT, h=token)
-    return couple, token
 
 
 async def _message(
@@ -1025,15 +1017,20 @@ async def test_send_draft_42501_without_login_or_for_deleted_sender(
     assert row == {"status": "draft", "n": 0}
 
 
-async def test_send_draft_recipient_changed_while_waiting_gets_fa003(
+async def test_send_coupleless_draft_partner_joined_while_waiting_gets_fa003(
     sessionmaker: SM, engine: AsyncEngine
 ) -> None:
-    """Ветка ``v_recipient IS DISTINCT FROM v_locked``: Вера с ожидающей парой жмёт «Отправить»
-    (получателя нет — строка не блокирована), пока отправка ждёт черновик, Гость принимает
-    ссылку. После ожидания пара активна, но получатель не тот, чья строка заблокирована, —
-    FA003, сообщения нет; черновик новой пары уходит новому партнёру. С 0022 р.2 черновик,
-    созданный в ожидающей паре (``couple_id`` NULL), FA003 получает уже при блокировке черновика
-    (без пары не отправляется), поэтому для отправки новому партнёру он вставлен заново в пару."""
+    """Черновик без пары (0022 р.2): Вера с ожидающей парой жмёт «Отправить» (получателя нет —
+    строка не блокирована), пока отправка ждёт черновик, Гость принимает ссылку. После ожидания
+    пара активна, но черновик создан в ожидающей паре (``couple_id`` NULL) — FA003 даёт проверка
+    пары черновика при его блокировке; сообщения нет. Тот же черновик, вставленный заново в
+    активную пару, уходит новому партнёру.
+
+    Прежнее имя — ``test_send_draft_recipient_changed_while_waiting_gets_fa003`` (до 0022 р.2 тест
+    проходил ветку ``v_recipient IS DISTINCT FROM v_locked`` ``app_send_draft``). С 0022 эта ветка
+    штатно недостижима и стала защитной; её достигает только подмена пары суперпользователем —
+    ``test_0022_r3_a8.py::test_send_recipient_branch_reached_only_by_forged_couple_id`` (A8,
+    ревью 0022 р.3 MINOR-R3-2, A8-0022-6)."""
     vera = await _person(engine, "Вера")
     await _call(sessionmaker, vera.user_id, CREATE)
     token = _token()

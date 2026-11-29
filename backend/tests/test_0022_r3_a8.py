@@ -273,12 +273,6 @@ async def test_author_deletes_account_while_model_runs_no_draft_written(
     assert await _listed(env, igor) == set()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A8-0022-4: автор удалил аккаунт, пока шла модель, — INSERT черновика отвергает RLS "
-    "(42501), texts.create_draft его не переводит в owner_gone: необработанное исключение (500) "
-    "вместо 401, как у DraftError('owner_gone') до модели",
-)
 async def test_author_deletes_account_while_model_runs_is_401(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -468,13 +462,6 @@ async def test_repeat_reject_204_and_reject_after_leave_404(env: Env) -> None:
     assert await _draft_row(env, d) == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A8-0022-5: двойное нажатие «Не отправлять» — второй запрос ждёт строку (FOR UPDATE), "
-    "после фиксации первого строка уже rejected и по новой политике drafts_update (0022) для "
-    "FOR UPDATE не видна: _locked отвечает NotEditable — 409 not_editable вместо 204 "
-    "(до 0022 повтор под блокировкой давал 204)",
-)
 async def test_concurrent_double_reject_both_204(env: Env) -> None:
     """Двойное нажатие «Не отправлять» (два запроса одновременно, первый ещё не зафиксирован):
     «уже отклонённый — без изменений» — оба 204 (ФТ-08, контракт `reject`: повтор — 204)."""
