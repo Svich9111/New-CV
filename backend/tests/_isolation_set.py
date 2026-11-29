@@ -25,7 +25,9 @@ from __future__ import annotations
 # 0022 р.1 (A8-0022-1): +2 — черновик прежней пары не отдаётся и не уходит новому партнёру;
 # 0022 р.2 (A8): +2 — оба бывших партнёра и повторная пара; пару черновика не подложить.
 # 0022 р.2 (A1, исправления): +2 — A8-0022-3 (пара сменилась, пока шла модель) и черновик без пары.
-ISOLATION_MIN = 369
+# 0022 р.3 (A8): +12 — смена пары в любой момент после запоминания (5), повторная пара с тем же
+# партнёром, удаление аккаунта партнёра и новая пара, черновик без пары в любом статусе (5).
+ISOLATION_MIN = 381
 
 ISOLATION_SET: dict[str, int] = {
     # RLS: личные таблицы видит только владелец; партнёр, бывший, посторонний, аноним — нет
@@ -118,4 +120,10 @@ ISOLATION_SET: dict[str, int] = {
     # черновиком другой; черновик без пары не отдаётся и не уходит ни в какой паре
     "tests/test_0022_r2_a8.py::test_couple_replaced_while_model_runs_draft_not_bound_to_new_couple": 1,
     "tests/test_0022_r2_a8.py::test_coupleless_draft_is_not_bound_to_other_couple_observation": 1,
+    # 0022 р.3 (A8): черновик по контексту одной пары не становится черновиком другой ни в какой
+    # момент; черновик без пары не отдаётся и не уходит ни в каком статусе
+    "tests/test_0022_r3_a8.py::test_couple_replaced_at_any_moment_after_couple_remembered_is_409": 5,
+    "tests/test_0022_r3_a8.py::test_repair_with_same_partner_while_model_runs_is_409": 1,
+    "tests/test_0022_r3_a8.py::test_partner_deletes_account_and_new_couple_while_model_runs_is_409": 1,
+    "tests/test_0022_r3_a8.py::test_coupleless_draft_any_status_refused_alone_pending_and_paired": 5,
 }
