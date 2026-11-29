@@ -106,6 +106,30 @@ async def _person(engine: AsyncEngine, name: str, *, onboarded: bool = True) -> 
     return Person(uid, tg, aid, did, marker, embedding)
 
 
+async def _draft_into_couple(engine: AsyncEngine, *people: Person) -> None:
+    """Черновик из ``_person`` создан до пары (``couple_id`` NULL), а пару черновика ставит БД
+    только при вставке и затем не меняет (0022, АР-58 п.6); черновик без пары не отправляется
+    (0022 р.2, ревью MINOR-A). Тестам отправки после ``_couple``: черновик вставляется заново —
+    тот же id, текст и версия, пара — текущая (триггер ``message_drafts_couple``)."""
+    async with engine.begin() as conn:
+        for person in people:
+            row = (
+                await conn.execute(
+                    text("DELETE FROM message_drafts WHERE id = :d AND couple_id IS NULL "
+                         "AND status = 'draft' RETURNING agent_id, text_enc, version"),
+                    {"d": person.draft_id},
+                )
+            ).one()  # fmt: skip
+            couple = (
+                await conn.execute(
+                    text("INSERT INTO message_drafts (id, agent_id, text_enc, version) "
+                         "VALUES (:d, :a, :t, :v) RETURNING couple_id"),
+                    {"d": person.draft_id, "a": row.agent_id, "t": row.text_enc, "v": row.version},
+                )
+            ).scalar_one()  # fmt: skip
+            assert couple is not None, "нет активной пары"
+
+
 async def _couple(sm: SM, initiator: Person, partner: Person) -> tuple[uuid.UUID, bytes]:
     """Активная пара через функции: initiator создаёт и выдаёт ссылку, partner принимает."""
     couple = uuid.UUID(str(await _call(sm, initiator.user_id, CREATE)))
@@ -647,10 +671,11 @@ async def test_race_delete_recipient_vs_send(
     sessionmaker: SM, engine: AsyncEngine, first: str
 ) -> None:
     """Получатель удаляет аккаунт, пока партнёр нажимает «Отправить» (ФТ-08): без 40P01.
-    Удаление первым — FA003, черновик не отправлен; отправка первой — сообщение остаётся у
-    автора с recipient_id = NULL."""
+    Удаление первым — FA003, черновик не отправлен (выход из пары внутри удаления закрыл его —
+    ``rejected``, 0022); отправка первой — сообщение остаётся у автора с recipient_id = NULL."""
     anna, igor = await _person(engine, "Анна"), await _person(engine, "Игорь")
     couple, _ = await _couple(sessionmaker, anna, igor)
+    await _draft_into_couple(engine, igor)  # черновик этой пары (0022)
     delete = ("app_delete_account", _try(sessionmaker, anna.user_id, DELETE))
     send = ("app_send_draft", _try(sessionmaker, igor.user_id, SEND, d=igor.draft_id))
     if first == "delete":  # удаление ждёт пару (держатель), отправка — строку Анны
@@ -684,7 +709,7 @@ async def test_race_delete_recipient_vs_send(
         ).one()
     if first == "delete":
         assert got["app_send_draft"] == "FA003"
-        assert tuple(rows) == (None, None, None, "draft")
+        assert tuple(rows) == (None, None, None, "rejected")
     else:
         assert isinstance(got["app_send_draft"], uuid.UUID)
         assert tuple(rows) == (got["app_send_draft"], igor.user_id, None, "sent")
@@ -695,6 +720,7 @@ async def test_race_author_sends_and_deletes(sessionmaker: SM, engine: AsyncEngi
     отправку и удаляет и новое сообщение (его данные)."""
     anna, igor = await _person(engine, "Анна"), await _person(engine, "Игорь")
     await _couple(sessionmaker, anna, igor)
+    await _draft_into_couple(engine, anna)  # черновик этой пары (0022)
     steps = [
         ("app_send_draft", _try(sessionmaker, anna.user_id, SEND, d=anna.draft_id)),
         ("app_delete_account", _try(sessionmaker, anna.user_id, DELETE)),
@@ -1005,7 +1031,9 @@ async def test_send_draft_recipient_changed_while_waiting_gets_fa003(
     """Ветка ``v_recipient IS DISTINCT FROM v_locked``: Вера с ожидающей парой жмёт «Отправить»
     (получателя нет — строка не блокирована), пока отправка ждёт черновик, Гость принимает
     ссылку. После ожидания пара активна, но получатель не тот, чья строка заблокирована, —
-    FA003, сообщения нет; повторная отправка уходит новому партнёру."""
+    FA003, сообщения нет; черновик новой пары уходит новому партнёру. С 0022 р.2 черновик,
+    созданный в ожидающей паре (``couple_id`` NULL), FA003 получает уже при блокировке черновика
+    (без пары не отправляется), поэтому для отправки новому партнёру он вставлен заново в пару."""
     vera = await _person(engine, "Вера")
     await _call(sessionmaker, vera.user_id, CREATE)
     token = _token()
@@ -1029,6 +1057,7 @@ async def test_send_draft_recipient_changed_while_waiting_gets_fa003(
             u=vera.user_id,
         )
     )["n"] == 0
+    await _draft_into_couple(engine, vera)
     msg = await _call(sessionmaker, vera.user_id, SEND, d=vera.draft_id)
     row = await _row(engine, "SELECT recipient_id FROM partner_messages WHERE id = :m", m=msg)
     assert row == {"recipient_id": guest.user_id}

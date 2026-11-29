@@ -195,6 +195,8 @@ async def test_about_message_reaches_agent_with_focus_as_recipient_saw_it(
     pair = pair_of(p)
     focused = [m for m in pair if m.get("focus")]
     assert focused == [{"direction": "incoming", "text": sc.marks["soft-in1"], "focus": True}]
+    # Входящее в фокусе — один раз: без пометки второй копии нет (ревью 0022 р.2, MINOR-B).
+    assert sum(m["text"] == sc.marks["soft-in1"] for m in pair) == 1, pair
     assert {"direction": "incoming", "text": sc.marks["soft-in2"]} in pair
     content = p.stream_requests[0]["messages"][-1][1]
     for leak in ("orig-in1", "orig-in2", "orig-processing", "orig-withheld", "olga-in"):

@@ -65,11 +65,16 @@ async def _person(conn: AsyncSession, name: str) -> Person:
         ),
         {"a": aid, "t": f"память {name}".encode()},
     )
+    return Person(uid, aid, cid)
+
+
+async def _draft(conn: AsyncSession, person: Person, name: str) -> None:
+    """Черновик человека. Пару черновика ставит БД при вставке (0022, АР-58 п.6), поэтому
+    черновики создаются после пары: черновик без пары никуда не отправляется (раунд 2)."""
     await conn.execute(
         text("INSERT INTO message_drafts (agent_id, text_enc) VALUES (:a, :t)"),
-        {"a": aid, "t": f"черновик {name}".encode()},
+        {"a": person.agent_id, "t": f"черновик {name}".encode()},
     )
-    return Person(uid, aid, cid)
 
 
 @pytest.fixture
@@ -88,6 +93,8 @@ async def world(engine: AsyncEngine) -> World:
             ),
             {"c": couple, "a": a.user_id, "b": b.user_id},
         )
+        for person, name in ((a, "Анна"), (b, "Игорь"), (c, "Ольга")):
+            await _draft(s, person, name)
         msg = uuid.uuid4()
         await s.execute(
             text(

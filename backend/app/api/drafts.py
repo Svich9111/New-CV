@@ -211,7 +211,6 @@ async def create_draft(
             embedder=rt.embedder,
             knowledge=rt.knowledge,
             prompt_set=rt.prompt_set,
-            require_couple=True,
         )
     except (DraftError, LLMError) as exc:
         err = _map_errors(exc)

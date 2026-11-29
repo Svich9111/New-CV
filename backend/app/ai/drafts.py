@@ -8,8 +8,9 @@
   (``chat.screen``: при кризисе черновика нет, ответ — протокол §9.3) → ``dialog.draft``
   (``draft.v0``, схема «чувство — ситуация — потребность — просьба»; фрагменты базы знаний во вход
   черновика не идут) → проверка цитирования базы знаний (Б-77: ``quotes``; цитата — повтор, затем
-  ошибка) → запись ``texts.create_draft`` (шифрование, AAD черновика; пара черновика — текущая,
-  её ставит БД, 0022). Ничего не отправляется:
+  ошибка) → запись ``texts.create_draft`` (шифрование, AAD черновика; пару ставит БД, и она
+  должна совпасть с парой, запомненной до сборки контекста, 0022, A8-0022-3). Ничего не
+  отправляется:
   партнёру — только ``app_send_draft`` по «Отправить» (ФТ-08, §2 п.2).
 - ``regenerate_draft`` — «другой вариант»: прежний текст и пожелание идут модели как
   ``revision``; вариант, совпавший с прежним после нормализации, — повтор, затем ошибка; новая
@@ -211,16 +212,19 @@ async def generate_draft(
     embedder: Embedder | None = None,
     knowledge: KnowledgeBase | None = None,
     prompt_set: PromptSet = V0,
-    require_couple: bool = False,
 ) -> DraftResult | DraftCrisis:
-    """Новый черновик по текущему разговору владельца (``POST /drafts``). ``require_couple``
-    (API): пара распалась, пока шла модель, — черновик не сохраняется, ``couple_not_active``
-    (0022, A8-0022-1)."""
+    """Новый черновик по текущему разговору владельца (``POST /drafts``). Черновик принадлежит
+    паре, в которой собран контекст: она запоминается до сборки, и если к записи пара распалась
+    (A8-0022-1) или сменилась (A8-0022-3: выход и новая пара, пока шла модель), черновик не
+    сохраняется — ``couple_not_active`` (0022). Без активной пары — то же, до вызова модели."""
     if reply_to_id is not None and not await texts.reply_target_ok(sm, user_id, reply_to_id):
         raise DraftError("bad_reply_target")
     agent_id = await texts.own_agent_id(sm, user_id)
     if agent_id is None:
         raise DraftError("owner_gone")
+    couple_id = await texts.current_couple_id(sm, user_id)
+    if couple_id is None:
+        raise DraftError("couple_not_active")
     built = await _context(
         sm, keys, user_id, embedder=embedder, knowledge=knowledge, prompt_set=prompt_set
     )
@@ -233,7 +237,7 @@ async def generate_draft(
     )
     try:
         draft_id = await texts.create_draft(
-            sm, keys, user_id, agent_id, result.text, reply_to_id, require_couple=require_couple
+            sm, keys, user_id, agent_id, result.text, reply_to_id, expected_couple=couple_id
         )
     except texts.NoActiveCouple:
         raise DraftError("couple_not_active") from None

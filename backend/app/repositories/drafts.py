@@ -9,7 +9,8 @@
 журналы не пишутся.
 
 Черновик принадлежит паре, в которой создан (0022, A8-0022-1, ТЗ §4.5 п.2): все пути здесь
-видят только черновики текущей активной пары (``texts.CURRENT_DRAFT_COUPLE``), прежней — 404;
+видят только черновики текущей активной пары (``texts.CURRENT_DRAFT_COUPLE``), прежней и без
+пары — 404;
 «Отправить» своего черновика не текущей пары — ``CoupleNotActive`` (409 ``couple_not_active``,
 как FA003 ``app_send_draft``, которая перепроверяет пару черновика под своими блокировками)."""
 
@@ -126,8 +127,9 @@ def _row(keys: Keyring, r: Any) -> DraftRow:
 
 
 async def _locked(s: AsyncSession, user_id: uuid.UUID, draft_id: uuid.UUID) -> Any:
-    """Строка своего черновика ``FOR UPDATE``. Отправленный и остановленный черновик RLS для
-    изменения не отдаёт (``drafts_update``, Б-38) — тогда он ``NotEditable``, а не 404."""
+    """Строка своего черновика ``FOR UPDATE``. Отправленный, остановленный и отклонённый (0022)
+    черновик RLS для изменения не отдаёт (``drafts_update``, Б-38) — тогда он ``NotEditable``, а
+    не 404."""
     params = {"d": draft_id, "u": user_id}
     row = (await s.execute(text(_DRAFT + " FOR UPDATE OF md"), params)).one_or_none()
     if row is not None:
@@ -219,9 +221,12 @@ async def reject(
     """«Не отправлять»: ``draft`` → ``rejected``; уже отклонённый — без изменений; иначе
     ``NotEditable``."""
     async with user_scope(sm, user_id) as s:
-        row = await _locked(s, user_id, draft_id)
-        if row.status == "rejected":
+        # Отклонённый RLS для изменения не отдаёт (``drafts_update``, 0022, A8 р.2 наблюдение 2),
+        # а статус этот конечный — повтор отвечается без блокировки.
+        seen = (await s.execute(text(_DRAFT), {"d": draft_id, "u": user_id})).one_or_none()
+        if seen is not None and seen.status == "rejected":
             return
+        row = await _locked(s, user_id, draft_id)
         if row.status != "draft":
             raise NotEditable
         await s.execute(

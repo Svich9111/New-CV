@@ -404,6 +404,8 @@ async def test_drafts_list_only_own_open_never_partner_or_outsider(env: Env) -> 
     отклонённый, черновики партнёра и посторонней — нет."""
     anna, igor = await _pair_scene(env)
     olga = await cm._person(env, "Ольга", "Пётр")
+    # Посторонняя — в своей паре (0022 р.2, MINOR-A: черновик создаётся только в паре).
+    await cm._pair(env, olga, await cm._person(env, "Пётр", "Ольга"))
     ids: dict[str, uuid.UUID] = {}
     for who, name in ((anna, "a1"), (anna, "a2"), (igor, "i1"), (olga, "o1")):
         assert who.agent_id is not None

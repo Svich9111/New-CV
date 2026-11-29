@@ -20,6 +20,7 @@ from app.ai.models import AgentModels
 from app.ai.stub import ScriptedProvider
 from app.core import crypto
 from app.repositories import chat, texts
+from tests.test_account_delete import _couple
 from tests.test_chat_context import KEYS, P, person, world
 from tests.test_couple_functions import SM
 
@@ -64,6 +65,15 @@ class Model(ScriptedProvider):
         if self.fail is not None and "need" in kw["schema"]["properties"]:
             raise self.fail
         return await super().complete_json(**kw)
+
+
+async def coupled(engine: AsyncEngine, sm: SM, name: str, partner_name: str) -> P:
+    """Человек в активной паре (0022, ревью р.2 MINOR-A: черновик создаётся только в паре и
+    принадлежит ей). Партнёр — отдельный человек без реплик; его данные в контекст не идут."""
+    p = await person(engine, sm, name, partner_name, chat_turns=False)
+    partner = await person(engine, sm, partner_name, name, chat_turns=False)
+    await _couple(sm, p, partner)
+    return p
 
 
 async def converse(sm: SM, p: P, *pairs: tuple[str, str]) -> None:
@@ -145,7 +155,7 @@ async def test_generate_draft_owner_only_context_and_encrypted(
 
 
 async def test_crisis_no_draft_protocol(sessionmaker: SM, engine: AsyncEngine) -> None:
-    p = await person(engine, sessionmaker, "Вера", "Олег", chat_turns=False)
+    p = await coupled(engine, sessionmaker, "Вера", "Олег")
     await converse(sessionmaker, p, ("Он толкнул меня, мне страшно", "Мне очень жаль."))
     m = Model(safety="violence")
     out = await drafts.generate_draft(sessionmaker, KEYS, p.user_id, AgentModels.single(m))
@@ -156,7 +166,7 @@ async def test_crisis_no_draft_protocol(sessionmaker: SM, engine: AsyncEngine) -
 
 async def test_quote_retried_then_error(sessionmaker: SM, engine: AsyncEngine) -> None:
     """Б-77: цитата из базы знаний в черновике — повтор с пожеланием, затем ошибка без записи."""
-    p = await person(engine, sessionmaker, "Вера", "Олег", chat_turns=False)
+    p = await coupled(engine, sessionmaker, "Вера", "Олег")
     await converse(sessionmaker, p, ("Траты без обсуждения", "Понимаю."))
     m = Model(
         "Олег, " + FRAGMENT,
@@ -183,7 +193,7 @@ async def test_quote_retried_then_error(sessionmaker: SM, engine: AsyncEngine) -
 async def test_model_errors_typed_and_nothing_written(
     sessionmaker: SM, engine: AsyncEngine, exc: Exception
 ) -> None:
-    p = await person(engine, sessionmaker, "Вера", "Олег", chat_turns=False)
+    p = await coupled(engine, sessionmaker, "Вера", "Олег")
     await converse(sessionmaker, p, ("Хочу написать про траты", "Хорошо."))
     with pytest.raises(type(exc)) as ei:
         await drafts.generate_draft(
@@ -196,7 +206,7 @@ async def test_model_errors_typed_and_nothing_written(
 
 
 async def test_no_owner_turns(sessionmaker: SM, engine: AsyncEngine) -> None:
-    p = await person(engine, sessionmaker, "Вера", "Олег", chat_turns=False)
+    p = await coupled(engine, sessionmaker, "Вера", "Олег")
     with pytest.raises(DraftError) as ei:
         await drafts.generate_draft(sessionmaker, KEYS, p.user_id, AgentModels.single(Model()))
     assert ei.value.code == "no_turns"
@@ -243,7 +253,7 @@ async def test_reply_to_only_delivered_incoming_of_current_couple(
 async def test_regenerate_uses_previous_and_rejects_same(
     sessionmaker: SM, engine: AsyncEngine
 ) -> None:
-    p = await person(engine, sessionmaker, "Вера", "Олег", chat_turns=False)
+    p = await coupled(engine, sessionmaker, "Вера", "Олег")
     await converse(sessionmaker, p, ("Траты без обсуждения", "Понимаю."))
     first = await drafts.generate_draft(
         sessionmaker, KEYS, p.user_id, AgentModels.single(Model("Вариант один, про траты."))
@@ -275,7 +285,7 @@ async def test_regenerate_uses_previous_and_rejects_same(
 async def test_regenerate_only_own_draft_status(
     sessionmaker: SM, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    a = await person(engine, sessionmaker, "Вера", "Олег", chat_turns=False)
+    a = await coupled(engine, sessionmaker, "Вера", "Олег")
     b = await person(engine, sessionmaker, "Олег", "Вера", chat_turns=False)
     await converse(sessionmaker, a, ("Траты", "Да."))
     first = await drafts.generate_draft(
@@ -317,7 +327,7 @@ async def test_regenerate_only_own_draft_status(
 
 
 async def test_regenerate_crisis_keeps_draft(sessionmaker: SM, engine: AsyncEngine) -> None:
-    p = await person(engine, sessionmaker, "Вера", "Олег", chat_turns=False)
+    p = await coupled(engine, sessionmaker, "Вера", "Олег")
     await converse(sessionmaker, p, ("Траты", "Да."))
     first = await drafts.generate_draft(
         sessionmaker, KEYS, p.user_id, AgentModels.single(Model("Вариант один."))

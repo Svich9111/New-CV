@@ -286,20 +286,40 @@ async def list_memory_items(
 # --- Черновик и сообщение пары (ФТ-07…ФТ-11) -------------------------------------------------
 
 
-# 0022 (A8-0022-1, ТЗ §4.5 п.2, §6.1, §9.2): черновик ``md`` не привязан к другой паре —
-# создан в текущей активной паре владельца агента ``a`` (``message_drafts.couple_id`` ставит БД
-# при создании) или вне всякой пары (NULL: владелец тогда не состоял в активной паре, в контексте
-# не было сообщений никакой пары; API такие не создаёт, незавершённые до 0022 закрыты при
-# upgrade). Общий для слоя доступа; та же проверка — в ``app_send_draft``.
+# 0022 (A8-0022-1, ТЗ §4.5 п.2, §6.1, §9.2): черновик ``md`` создан в текущей активной паре
+# владельца агента ``a`` (``message_drafts.couple_id`` ставит БД при создании). Черновик без пары
+# (NULL: при создании владелец не состоял в активной паре или черновик унаследован с 0021) — «не
+# эта пара» (раунд 2, ревью MINOR-A): отправка требует активной пары, а NULL значит, что её не
+# было. Общий для слоя доступа; та же проверка — в ``app_send_draft`` (FA003).
 CURRENT_DRAFT_COUPLE = (
-    "(md.couple_id IS NULL OR md.couple_id = (SELECT cm.couple_id FROM couple_members cm "
+    "(md.couple_id IS NOT NULL AND md.couple_id = (SELECT cm.couple_id FROM couple_members cm "
     "JOIN couples c ON c.id = cm.couple_id AND c.status = 'active' "
     "WHERE cm.user_id = a.user_id AND cm.active))"
 )
 
 
+async def current_couple_id(
+    sm: async_sessionmaker[AsyncSession], user_id: uuid.UUID
+) -> uuid.UUID | None:
+    """Текущая активная пара владельца (как её возьмёт триггер ``message_drafts_couple``);
+    None — нет. ``POST /drafts`` запоминает её до сбора контекста (A8-0022-3)."""
+    async with user_scope(sm, user_id) as s:
+        value = (
+            await s.execute(
+                text(
+                    "SELECT cm.couple_id FROM couple_members cm JOIN couples c "
+                    "ON c.id = cm.couple_id AND c.status = 'active' "
+                    "WHERE cm.user_id = :u AND cm.active"
+                ),
+                {"u": user_id},
+            )
+        ).scalar_one_or_none()
+    return None if value is None else _uuid(value)
+
+
 class NoActiveCouple(Exception):
-    """Черновик не привязался к паре: пара распалась, пока шла модель (0022, A8-0022-1)."""
+    """Черновик не привязался к паре, в которой собран: пара распалась (A8-0022-1) или сменилась
+    (A8-0022-3), пока шла модель (0022)."""
 
 
 async def create_draft(
@@ -310,10 +330,14 @@ async def create_draft(
     body: str,
     reply_to_id: uuid.UUID | None = None,
     *,
-    require_couple: bool = False,
+    expected_couple: uuid.UUID | None = None,
+    require_couple: bool = True,
 ) -> uuid.UUID:
     """Новый черновик. Пару (``couple_id``) ставит триггер БД — текущая активная пара владельца
-    (0022). ``require_couple`` — без пары строка не сохраняется (``NoActiveCouple``, откат)."""
+    (0022). Без пары (``require_couple``, по умолчанию — раунд 2, ревью MINOR-A) или не в паре
+    ``expected_couple`` (в которой собран контекст, A8-0022-3) строка не сохраняется
+    (``NoActiveCouple``, откат). ``require_couple=False`` — только для подготовки данных в
+    тестах: такой черновик (NULL) не отдаётся и не отправляется ни в какой паре."""
     row_id = uuid.uuid4()
     async with user_scope(sm, user_id) as s:
         couple = (
@@ -331,6 +355,8 @@ async def create_draft(
             )
         ).scalar_one()
         if require_couple and couple is None:
+            raise NoActiveCouple
+        if expected_couple is not None and (couple is None or _uuid(couple) != expected_couple):
             raise NoActiveCouple
     return row_id
 

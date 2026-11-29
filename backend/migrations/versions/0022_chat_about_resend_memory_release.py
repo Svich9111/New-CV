@@ -65,10 +65,14 @@ Create Date: 2026-11-28 20:00:00
    не раньше его вступления в неё (``joined_at``); не отнесённые к паре незавершённые
    (``draft``/``approved``) закрываются (``rejected``) — их пара могла распасться. Слой доступа
    отдаёт, правит, перегенерирует, отклоняет и отправляет только черновики текущей активной
-   пары (прочие — 404, неразличимо) и черновики вне всякой пары (``couple_id`` NULL: владелец
-   при создании не состоял в активной паре — сообщений никакой пары в контексте не было; API их
-   не создаёт). ``app_send_draft`` (тело 0005, сигнатура и права те же) под своими блокировками
-   дополнительно отказывает черновику другой пары — FA003 (409 ``couple_not_active``). ``app_leave_couple`` (тело 0003, сигнатура и права те же):
+   пары (прочие — 404, неразличимо). Черновик без пары (``couple_id`` NULL: владелец при
+   создании не состоял в активной паре, или черновик с 0021 не отнесён к паре) — тоже «не эта
+   пара» (раунд 2, ревью MINOR-A; A8 р.2, наблюдение 1 — одно правило для остановленных и
+   отклонённых черновиков прежних пар до и после 0022). API черновик без пары не создаёт, а
+   черновик, собранный в одной паре, к другой не привязывает (A8-0022-3: пара запоминается до
+   сборки контекста и сверяется с ``RETURNING couple_id``). ``app_send_draft`` (тело 0005,
+   сигнатура и права те же) под своими блокировками дополнительно отказывает черновику другой
+   пары и без пары — FA003 (409 ``couple_not_active``). ``app_leave_couple`` (тело 0003, сигнатура и права те же):
    незавершённые черновики распавшейся пары обоих участников — ``rejected`` (статус модели §7,
    без записи в журналы); строки, занятые в этот момент другой транзакцией, пропускаются
    (``SKIP LOCKED``: выход не ждёт черновик — нет встречного порядка «черновик → пара» у
@@ -81,6 +85,12 @@ Create Date: 2026-11-28 20:00:00
    (3) раз: четвёртое нажатие — SQLSTATE ``FA006`` (для API — 409 ``not_resendable``), ничего
    не меняется. Повтор нажатия уже поставленного (``'unchanged'``) счётчик не тратит.
 
+6. **Закрытый черновик не открывается снова** (A8 р.2, наблюдение 2). Политика RLS
+   ``drafts_update`` (0001): к ``sent``/``blocked`` добавлен ``rejected`` — ``feelings_app``
+   не меняет отклонённый черновик (не вернёт его в ``draft``). Приложение и раньше этого не
+   делало («Не отправлять» уже отклонённого — без изменений); функции SECURITY DEFINER
+   (``app_leave_couple``, удаление аккаунта) RLS не подчиняются. Downgrade — политика 0001.
+
 CHECK-ограничения добавляются ``NOT VALID`` и проверяются ``VALIDATE CONSTRAINT`` следующей
 командой (как 0021, ревью MINOR-7). Выигрыша по блокировке в одной транзакции Alembic нет:
 ``ACCESS EXCLUSIVE`` от ``ADD COLUMN`` на ``conversation_messages``, ``partner_messages`` и
@@ -89,12 +99,12 @@ CHECK-ограничения добавляются ``NOT VALID`` и прове�
 
 Выкладка: миграция строго до нового кода (новый код на схеме 0021 получает 42703/42883 в
 новых путях; старый код на схеме 0022 работает — новые колонки NULL/0, новые функции не
-вызываются; старый код уже не отдаёт черновики прежней пары на отправку — проверку делает
-``app_send_draft``).
+вызываются; старый код уже не отправляет черновики прежней пары и без пары — проверку делает
+``app_send_draft``; окно «схема 0022, старый код» — ``DEPLOY.md``).
 
 Downgrade: функции 0022 и триггер удаляются, ``pipeline_claim`` — тело 0014,
-``app_send_draft`` — тело 0005, ``app_leave_couple`` — тело 0003, индекс, CHECK и колонки
-удаляются (каталог — ровно чистой 0021). Теряются связь реплик с входящими, время и число
+``app_send_draft`` — тело 0005, ``app_leave_couple`` — тело 0003, политика ``drafts_update`` —
+0001, индекс, CHECK и колонки удаляются (каталог — ровно чистой 0021). Теряются связь реплик с входящими, время и число
 повторных отправок, пара черновика. Статусы строк не возвращаются: черновики, закрытые при
 выходе или при upgrade, остаются ``rejected``; повторно поставленное сообщение остаётся в
 своём статусе, но предел ожидания 24 ч снова считается от ``sent_at`` (тело 0014): старое
@@ -218,17 +228,18 @@ SEND_DRAFT = _patch(
         R05.SEND_DRAFT,
         _SEND_LOCK_ANCHOR,
         """        -- 0022 (A8-0022-1, ТЗ §4.5 п.2): черновик прежней (или распавшейся) пары не уходит.
-        IF FOUND AND d.couple_id IS NOT NULL AND d.couple_id IS DISTINCT FROM (
+        -- Черновик без пары (NULL) — тоже не этой пары: отправка без пары невозможна.
+        IF FOUND AND (d.couple_id IS NULL OR d.couple_id IS DISTINCT FROM (
                SELECT cm.couple_id FROM public.couple_members cm
                  JOIN public.couples c ON c.id = cm.couple_id
-                WHERE cm.user_id = v_uid AND cm.active AND c.status = 'active') THEN
+                WHERE cm.user_id = v_uid AND cm.active AND c.status = 'active')) THEN
             RAISE EXCEPTION 'no active couple' USING ERRCODE = 'FA003';
         END IF;
 """,
         "app_send_draft",
     ),
     _SEND_ANCHOR,
-    """        IF d.couple_id <> v_couple THEN  -- 0022: после ожиданий (NULL — вне пары)
+    """        IF d.couple_id IS DISTINCT FROM v_couple THEN  -- 0022: после ожиданий (NULL — тоже)
             RAISE EXCEPTION 'no active couple' USING ERRCODE = 'FA003';
         END IF;
 """,
@@ -277,6 +288,21 @@ DRAFT_COUPLE_TRIGGER = (
     "CREATE TRIGGER message_drafts_couple BEFORE INSERT OR UPDATE OF couple_id "
     "ON message_drafts FOR EACH ROW EXECUTE FUNCTION message_drafts_couple()"
 )
+
+# Политика drafts_update (A8 р.2, наблюдение 2): приложение не возвращает отклонённый черновик
+# обратно — закрытые (rejected, в том числе при выходе из пары и при upgrade), отправленные и
+# остановленные строки feelings_app не меняет. Тело 0001 — для downgrade.
+DRAFTS_UPDATE_0001 = (
+    "CREATE POLICY drafts_update ON message_drafts FOR UPDATE TO feelings_app "
+    "USING (EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id) "
+    "AND status NOT IN ('sent', 'blocked')) "
+    "WITH CHECK (EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id) AND status <> 'sent')"
+)
+DRAFTS_UPDATE = DRAFTS_UPDATE_0001.replace(
+    "status NOT IN ('sent', 'blocked')", "status NOT IN ('sent', 'blocked', 'rejected')", 1
+)
+if DRAFTS_UPDATE == DRAFTS_UPDATE_0001:
+    raise RuntimeError("политика drafts_update 0001 не совпадает с ожидаемой")
 
 RESEND = r"""
 CREATE FUNCTION app_resend_message(p_message uuid) RETURNS text
@@ -367,6 +393,8 @@ def upgrade() -> None:
     op.execute(DRAFT_COUPLE_TRIGGER)
     op.execute(SEND_DRAFT)
     op.execute(LEAVE_COUPLE)
+    op.execute("DROP POLICY drafts_update ON message_drafts")
+    op.execute(DRAFTS_UPDATE)
     op.execute(CLAIM)
     op.execute(RESEND)
     op.execute(f"REVOKE ALL ON FUNCTION {RESEND_SIGNATURE} FROM PUBLIC")
@@ -380,6 +408,8 @@ def downgrade() -> None:
     op.execute(f"DROP FUNCTION IF EXISTS {MEMORY_RELEASE_SIGNATURE}")
     op.execute(f"DROP FUNCTION IF EXISTS {RESEND_SIGNATURE}")
     op.execute(R14.CLAIM)
+    op.execute("DROP POLICY IF EXISTS drafts_update ON message_drafts")
+    op.execute(DRAFTS_UPDATE_0001)
     op.execute(LEAVE_0003)
     op.execute(R05.SEND_DRAFT)
     op.execute("DROP TRIGGER IF EXISTS message_drafts_couple ON message_drafts")

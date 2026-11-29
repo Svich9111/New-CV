@@ -226,7 +226,10 @@ async def _person(
     )
     p.hidden.add(str(gone))
     p.marks.pop("mem-deleted")  # текста больше нет нигде
-    draft = await texts.create_draft(sm, keys, p.uid, p.agent, p.mark("draft"))
+    # Черновик до пары (подготовка выгрузки): без пары — только явно (0022 р.2, MINOR-A).
+    draft = await texts.create_draft(
+        sm, keys, p.uid, p.agent, p.mark("draft"), require_couple=False
+    )
     p.ids.add(str(draft))
     return p
 

@@ -15,7 +15,7 @@
   другими колонками, отключение триггера, `session_replication_role`), ни суперпользователем
   обычным INSERT;
 - черновик без пары (`couple_id` NULL): API его не создаёт (нет пары, ожидающая пара); пара
-  распалась **и тут же собрана новая**, пока шла модель, — дефект A8-0022-3 (строгий xfail);
+  распалась **и тут же собрана новая**, пока шла модель, — дефект A8-0022-3 (исправлен A1, р.2);
 - миграция: заполнение пары при upgrade, upgrade → downgrade → upgrade, на 0021 выход черновики
   не закрывает (тело 0003), после повторного upgrade — снова закрывает, триггер снова работает.
 
@@ -298,12 +298,6 @@ async def test_api_never_creates_coupleless_draft(env: Env) -> None:
     assert model.calls.get("draft", []) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A8-0022-3: пара распалась и собрана новая, пока шла модель, — черновик по контексту "
-    "прежней пары привязывается к новой (триггер берёт текущую пару на момент вставки) и "
-    "отдаётся/отправляется новому партнёру (ТЗ §4.5 п.2, §6.1)",
-)
 async def test_couple_replaced_while_model_runs_draft_not_bound_to_new_couple(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -332,21 +326,24 @@ async def test_couple_replaced_while_model_runs_draft_not_bound_to_new_couple(
 
 
 async def test_coupleless_draft_is_not_bound_to_other_couple_observation(env: Env) -> None:
-    """АР-58 п.6 (наблюдение, не дефект): черновик вне всякой пары (только мимо API —
-    `texts.create_draft` без пары) после новой пары отдаётся и уходит новому партнёру — A1 его
-    намеренно не отвергает (в контексте не было сообщений никакой пары). Пара, в которой
-    отправлено, — текущая; прежний партнёр его не получает."""
+    """АР-58 п.6, исправление A1 р.2 (ревью 0022 р.2 MINOR-A, A8 р.2 наблюдение 1): черновик
+    вне всякой пары (только мимо API — `texts.create_draft(require_couple=False)`) — «не эта
+    пара» в любой будущей паре: ни один путь `/drafts*` его не отдаёт, «Отправить» — 409
+    `couple_not_active`, функция БД — FA003, сообщений нет. По умолчанию слой без пары черновик
+    не сохраняет."""
     nina, oleg = await _person(env, "Нина", "Олег"), await _person(env, "Олег", "Нина")
     n = await _agent(env, nina)
-    orphan = await texts.create_draft(env.sm, env.keys, nina.id, n, env.mark("вне-пары"))
+    with pytest.raises(texts.NoActiveCouple):
+        await texts.create_draft(env.sm, env.keys, nina.id, n, env.mark("вне-пары-по-умолчанию"))
+    orphan = await texts.create_draft(
+        env.sm, env.keys, nina.id, n, env.mark("вне-пары"), require_couple=False
+    )
     assert (await _draft_row(env, orphan)).couple_id is None
+    await _every_path_refused(env, nina, str(orphan), Model())  # вне пары
     await _pair(env, nina, oleg)
-    assert await _listed(env, nina) == {str(orphan)}
-    resp = await _send(env, nina, str(orphan))
-    assert resp.status_code == 202, resp.text
-    [m] = await _messages_of(env, nina)
-    assert (m.recipient_id, m.couple_id) == (oleg.id, await _couple_of(env, nina))
-    assert (await _draft_row(env, orphan)).couple_id is None  # колонка неизменна и после send
+    await _every_path_refused(env, nina, str(orphan), Model())
+    assert await _messages_of(env, nina) == []
+    assert (await _draft_row(env, orphan)).couple_id is None  # колонка неизменна
 
 
 # =========================================================================== миграция

@@ -138,7 +138,10 @@ async def _fill(sm: SM, engine: AsyncEngine, keys: Keyring, user: U) -> None:
         _mark(user, "memory"),
         fingerprints=TEST_FP,
     )
-    await texts.create_draft(sm, keys, user.id, user.agent_id, _mark(user, "draft"))
+    # Черновик до пары (подготовка выгрузки): без пары — только явно (0022 р.2, MINOR-A).
+    await texts.create_draft(
+        sm, keys, user.id, user.agent_id, _mark(user, "draft"), require_couple=False
+    )
 
 
 async def _send(sm: SM, keys: Keyring, user: U, what: str) -> tuple[uuid.UUID, uuid.UUID]:

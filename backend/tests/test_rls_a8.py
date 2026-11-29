@@ -101,11 +101,16 @@ async def _person(s: AsyncSession, name: str) -> P:
         ),
         {"i": p.memory_id, "a": p.agent_id, "t": f"память {name}".encode()},
     )
+    return p
+
+
+async def _draft(s: AsyncSession, p: P, name: str) -> None:
+    """Черновик человека — после пары: пару черновика ставит БД при вставке (0022, АР-58 п.6),
+    черновик без пары не отправляется (0022 р.2)."""
     await s.execute(
         text("INSERT INTO message_drafts (id, agent_id, text_enc) VALUES (:i, :a, :t)"),
         {"i": p.draft_id, "a": p.agent_id, "t": f"черновик {name}".encode()},
     )
-    return p
 
 
 @pytest.fixture
@@ -125,6 +130,8 @@ async def w(engine: AsyncEngine) -> W:
             ),
             {"k": couple, "o": c_couple, "a": a.user_id, "b": b.user_id, "c": c.user_id},
         )
+        for person, name in ((a, "Анна"), (b, "Игорь"), (c, "Ольга")):
+            await _draft(s, person, name)
         await s.execute(
             text(
                 "INSERT INTO partner_messages (id, couple_id, author_id, recipient_id, "

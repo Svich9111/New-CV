@@ -890,7 +890,11 @@ async def test_isolation_no_foreign_data_in_any_model_request(
             sm, KEYS, who.user_id, who.agent_id, "fact", "owner_dialog", f"MARK-MEMORY-{tag}",
             fingerprints=TEST_FP,
         )  # fmt: skip
-        await texts.create_draft(sm, KEYS, who.user_id, who.agent_id, f"MARK-DRAFT-{tag}")
+        # Метка черновика есть и у тех, кто вне пары (Борис, Ольга): без пары — только явно
+        # (0022 р.2, MINOR-A).
+        await texts.create_draft(
+            sm, KEYS, who.user_id, who.agent_id, f"MARK-DRAFT-{tag}", require_couple=False
+        )
 
     target, _ = await send(sm, anna, HARSH)
     stub = Stub()

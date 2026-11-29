@@ -97,6 +97,7 @@ async def test_undecryptable_is_hidden_like_get_by_id(
     """Б-79: нерасшифрованный — не в списке (как 404 у `GET /drafts/{id}`), в журнале — код."""
     caplog.set_level(logging.DEBUG)
     anna = await _person(env, "Анна", "Игорь")
+    await _pair(env, anna, await _person(env, "Игорь", "Анна"))  # черновик — только в паре (0022)
     ok = await _draft(env, anna, env.mark("ok"))
     bad = await _draft(env, anna, env.mark("bad"))
     async with env.engine.begin() as c:

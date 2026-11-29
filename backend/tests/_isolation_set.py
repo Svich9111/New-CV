@@ -24,7 +24,8 @@ from __future__ import annotations
 # 0022: +7 тестов перечня и +2 параметра стража функций (test_isolation_release_admin.py);
 # 0022 р.1 (A8-0022-1): +2 — черновик прежней пары не отдаётся и не уходит новому партнёру;
 # 0022 р.2 (A8): +2 — оба бывших партнёра и повторная пара; пару черновика не подложить.
-ISOLATION_MIN = 367
+# 0022 р.2 (A1, исправления): +2 — A8-0022-3 (пара сменилась, пока шла модель) и черновик без пары.
+ISOLATION_MIN = 369
 
 ISOLATION_SET: dict[str, int] = {
     # RLS: личные таблицы видит только владелец; партнёр, бывший, посторонний, аноним — нет
@@ -113,4 +114,8 @@ ISOLATION_SET: dict[str, int] = {
     "tests/test_0022_a8.py::test_drafts_list_does_not_offer_previous_couple_draft": 1,
     "tests/test_0022_r2_a8.py::test_both_ex_partners_every_path_refused_alone_and_after_repair_with_same_partner": 1,
     "tests/test_0022_r2_a8.py::test_couple_id_cannot_be_forged_by_app_or_superuser_insert": 1,
+    # 0022 р.2 (A1: A8-0022-3, ревью р.2 MINOR-A): черновик по контексту одной пары не становится
+    # черновиком другой; черновик без пары не отдаётся и не уходит ни в какой паре
+    "tests/test_0022_r2_a8.py::test_couple_replaced_while_model_runs_draft_not_bound_to_new_couple": 1,
+    "tests/test_0022_r2_a8.py::test_coupleless_draft_is_not_bound_to_other_couple_observation": 1,
 }
