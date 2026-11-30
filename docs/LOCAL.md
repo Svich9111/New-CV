@@ -19,12 +19,12 @@ Telegram ──HTTPS──▶ VPS: Caddy, сертификат Let's Encrypt н�
 | --- | --- |
 | `infra/deploy/docker-compose.prod.yml` | Основной комплект: API, воркеры, PostgreSQL + pgvector, Redis, Caddy, разовые `db-init`/`migrate`/`db-roles` |
 | `infra/tunnel/pc/docker-compose.tunnel.yml` | Дополнение: Caddy без TLS и без портов 80/443 (только `127.0.0.1:8080`), контейнер `tunnel` |
-| `infra/tunnel/pc/caddy-http.sh` | Запускает Caddy ПК с Caddyfile стенда, переведённым на HTTP `:8080` (меняются ровно 2 строки) |
+| `infra/tunnel/pc/caddy-http.sh` | Запускает Caddy ПК с Caddyfile стенда, переведённым на HTTP `:8080` (ровно три правки: адрес сайта, без `tls`, доверие заголовкам от туннеля) |
 | `infra/tunnel/pc/tunnel.Dockerfile`, `tunnel-entrypoint.sh` | Клиент OpenSSH (alpine), обратный порт, строгая проверка ключа VPS |
 | `infra/tunnel/pc/.env.pc.example` | Шаблон `.env` для ПК (без значений секретов) |
 | `infra/tunnel/pc/*.ps1` | `New-TunnelKey`, `Start-Local`, `Stop-Local`, `Test-Local`, `Backup-Local` |
-| `infra/tunnel/vps/` | Справочно для VPS: `Caddyfile`, `authorized_keys.example`, `sshd_config-feelings-tunnel.conf`, `nginx-acme.conf.example` |
-| `docs/VPS_TUNNEL_SETUP.md` | Задание агенту на VPS (настройка VPS — по нему) |
+| `docs/VPS_TUNNEL_SETUP.md` | Задание агенту на VPS — **единственная** процедура настройки VPS |
+| `infra/tunnel/vps/` | Справочные копии для сверки с `VPS_TUNNEL_SETUP.md`: `Caddyfile`, `authorized_keys.example`, `sshd_config-feelings-tunnel.conf`, `nginx-acme.conf.example` |
 
 Фиксированные параметры: пользователь туннеля на VPS `feelings-tunnel`, порт туннеля на VPS
 `127.0.0.1:18080`, порт SSH VPS — `VPS_SSH_PORT` (по умолчанию 22).
@@ -38,8 +38,13 @@ Telegram ──HTTPS──▶ VPS: Caddy, сертификат Let's Encrypt н�
    Режимы `dev`/`local` здесь не используются: точка входа контейнеров их отклоняет.
 2. **Тестовый бот** в @BotFather — отдельный, не продуктивный (§1).
 3. **Ключ OpenRouter.** Режима «без модели» у сервиса нет (см. «Без ключа модели» ниже).
-4. **Windows 11:** Docker Desktop (бэкенд WSL2), Git for Windows, «Клиент OpenSSH» (обычно уже
-   установлен: `ssh-keygen -?` в PowerShell).
+4. **Windows 11:** Docker Desktop (бэкенд WSL2) с **Docker Compose 2.24.4 или новее**
+   (`docker compose version`: тег `!override` в дополнении для ПК читается только с этой версии;
+   `Start-Local.ps1` проверяет сам), Git for Windows, «Клиент OpenSSH» (обычно уже установлен:
+   `ssh-keygen -?` в PowerShell).
+5. **Решение оператора** о запуске на ПК с выходом через VPS — `docs/DECISIONS.md`, АР-59 (ждёт
+   подтверждения): там же толкование АР-4 для базы ПК и вопрос о расположении VPS (раздел
+   «Безопасность»).
 
 ## 1. BotFather
 
@@ -48,33 +53,42 @@ Telegram ──HTTPS──▶ VPS: Caddy, сертификат Let's Encrypt н�
 2. Mini App: `/mybots` → бот → **Bot Settings → Configure Mini App → Enable Mini App**, URL —
    `https://203.0.113.10/` (ваш IP VPS; с доменом — `https://домен/`). Кнопку меню и вебхук скрипт
    задаёт сам (`Start-Local.ps1 -RegisterWebhook`).
+3. **Голый IP не проверен на практике.** Вебхук на IP-адрес Telegram поддерживает, а примет ли
+   BotFather адрес Mini App вида `https://<IP>/` (и откроет ли его клиент Telegram), не
+   проверялось. Если BotFather отклонит адрес или Mini App не откроется — запасной путь: домен
+   (§9), затем URL Mini App `https://домен/`.
 
 ## 2. VPS
 
-Настройку делает агент на VPS по **`docs/VPS_TUNNEL_SETUP.md`** (пользователь туннеля, sshd,
-Caddy ≥ 2.10 с сертификатом на IP — сначала staging Let's Encrypt, затем боевой). Справочные
-файлы для сверки — `infra/tunnel/vps/`:
+Настройку делает агент на VPS **только** по `docs/VPS_TUNNEL_SETUP.md` — других процедур нет:
+пользователь туннеля, блок `Match` в sshd, Caddy ≥ 2.10 с сертификатом Let's Encrypt на IP
+(профиль `shortlived`), сначала staging, затем боевой. Файл `/etc/caddy/Caddyfile` на VPS записан
+**буквально**: адрес сайта, `default_sni`, каталог ACME (`dir`), при необходимости `bind`, порты.
+Переменных окружения у Caddy на VPS нет; всё, что меняется позже (staging → боевой, переход на
+домен, вариант с nginx, `bind`), — правка этих строк в `/etc/caddy/Caddyfile`, затем
+`sudo caddy validate --config /etc/caddy/Caddyfile` и `sudo systemctl reload caddy` (разделы
+`VPS_TUNNEL_SETUP.md`). Справочные копии в `infra/tunnel/vps/` — тот же текст с адресом
+203.0.113.10; совпадение с документом проверяют тесты.
 
-- `Caddyfile` — сайт `{$FEELINGS_PUBLIC_HOST}` (IP, позже домен), `issuer acme` с
-  `profile shortlived`, каталог ACME — `dir` (staging задаётся переменной `FEELINGS_ACME_DIR`),
-  `reverse_proxy 127.0.0.1:18080`, без журнала доступа, журнал ошибок без адреса и заголовков
-  запроса (там токены приглашений и секрет вебхука — при выключенном ПК каждый вебхук даёт 502 и
-  строку в журнале). Проверен `caddy adapt` (Caddy 2.10.0): для IP без явного `issuer acme`
-  Caddy выдаёт собственный (недоверенный) сертификат — указывать issuer обязательно;
-- `authorized_keys.example` — строка ключа: `restrict,port-forwarding,permitlisten="127.0.0.1:18080",command="/bin/false"`
-  (OpenSSH ≥ 7.8);
-- `sshd_config-feelings-tunnel.conf` — блок `Match User feelings-tunnel` (второй уровень:
-  `AllowTcpForwarding remote` и `PermitOpen none` запрещают прямые пробросы `-L`, которые
-  `port-forwarding` в authorized_keys разрешил бы, `GatewayPorts no`, `ClientAliveInterval 15` — порт
-  оборванного туннеля освобождается за ~45 с).
+Что важно знать о настройке VPS (подробности — в `VPS_TUNNEL_SETUP.md`):
 
-Проверка staging перед боевым: на VPS `FEELINGS_ACME_DIR=https://acme-staging-v02.api.letsencrypt.org/directory`
-(`sudo systemctl edit caddy` → `[Service]` `Environment=…`), `sudo caddy validate …`, `reload`, в
-журнале — выпуск сертификата staging для IP; затем переменную убрать, `reload` — боевой.
-`Test-Local.ps1` на staging-сертификате честно скажет «сертификат НЕ принят Windows».
+- для IP нужен явный `issuer acme` (иначе Caddy выдаёт собственный недоверенный сертификат),
+  `reverse_proxy 127.0.0.1:18080` без буферизации, журнала доступа нет, журнал ошибок — без адреса
+  и заголовков запроса (там токены приглашений и секрет вебхука: при выключенном ПК каждый
+  вебхук даёт 502 и строку в журнале);
+- если 80/443 на VPS уже слушает другой процесс на **другом** адресе (например, Tailscale на
+  адресе tailnet), Caddy слушает только внешний адрес — директива `bind` (шаг 4, «Если 443 занят на
+  другом адресе»); если 80/443 заняты на всех адресах — §10;
+- строка ключа в `authorized_keys`: `restrict,port-forwarding,permitlisten="127.0.0.1:18080",command="/bin/false"`
+  (OpenSSH ≥ 7.8); блок `Match User feelings-tunnel` запрещает прямые пробросы `-L`
+  (`AllowTcpForwarding remote`, `PermitOpen none`), `GatewayPorts no`, `ClientAliveInterval 15` —
+  порт оборванного туннеля освобождается за ~45 с. Глобальные настройки sshd не меняются.
 
-От агента VPS нужны: внешний IPv4, порт SSH, строка `ssh-keyscan -t ed25519 -p <порт> <IP>` и
-отпечаток `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
+`Test-Local.ps1` на staging-сертификате честно скажет «сертификат НЕ принят Windows» — это
+ожидаемо до перехода на боевой каталог.
+
+От агента VPS нужны: внешний IPv4, порт SSH, строка `ssh-keyscan` и отпечаток
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` (шаг 6 `VPS_TUNNEL_SETUP.md`).
 
 ## 3. ПК: код и ключ туннеля
 
@@ -111,7 +125,10 @@ notepad .\infra\tunnel\pc\.env
 Первый запуск создаёт `infra\tunnel\pc\.env` из `.env.pc.example` и заполняет случайные секреты
 (`infra/deploy/gen_secrets.py` — через `py`, если установлен Python для Windows, иначе в контейнере python: пароли ролей БД, секрет вебхука и сессии,
 ключи шифрования, ключ отпечатков памяти; пароль суперпользователя БД — `infra\tunnel\pc\secrets\`).
-Значения не печатаются. `.env` и `secrets\` в Git не попадают (`.gitignore`).
+Значения не печатаются. `.env` и `secrets\` в Git не попадают (`.gitignore`). Права на них
+`Start-Local.ps1` при каждом запуске оставляет только вашей учётной записи Windows (`icacls`,
+наследование от `C:\` отключено): иначе токен бота и ключи шифрования читала бы любая учётная
+запись ПК.
 
 Вписать вручную:
 
@@ -130,15 +147,30 @@ notepad .\infra\tunnel\pc\.env
 ## 5. Запуск
 
 ```powershell
-.\infra\tunnel\pc\Start-Local.ps1                    # сборка, база, миграции, сервисы, туннель
+.\infra\tunnel\pc\Start-Local.ps1 -Migrate           # первый запуск: база пуста — схема с подтверждением и копией
 .\infra\tunnel\pc\Test-Local.ps1                     # п.6: всё ли отвечает
-.\infra\tunnel\pc\Start-Local.ps1 -NoBuild -NoMigrate -RegisterWebhook   # бот: кнопка меню, команды, вебхук
+.\infra\tunnel\pc\Start-Local.ps1 -NoBuild -RegisterWebhook   # бот: кнопка меню, команды, вебхук
 ```
 
-`Start-Local.ps1` поднимает PostgreSQL и Redis, выполняет `db-init`, миграции и роли входа — только
-в **локальной базе этого ПК** (том Docker `feelings-pc_pgdata`), затем API, воркеры, Caddy и туннель,
-и ждёт, пока все станут `healthy`. Повторный запуск безопасен. `-RegisterWebhook` — после того как
+`Start-Local.ps1` поднимает PostgreSQL и Redis, сверяет ревизию базы с ревизией кода
+(`alembic current` / `alembic heads`, только чтение), затем API, воркеры, Caddy и туннель и ждёт,
+пока все станут `healthy`. Повторный запуск безопасен. `-RegisterWebhook` — после того как
 `https://<IP>/` отвечает (п.6, шаг 4): Telegram проверяет сертификат при регистрации.
+
+**Миграции — только с ключом `-Migrate`** (CLAUDE.md, RoadMap §4; толкование АР-4 для базы ПК —
+`docs/DECISIONS.md`, АР-59, ждёт подтверждения оператора). В базе ПК лежат тексты реальных людей,
+поэтому:
+
+- без `-Migrate` скрипт схему не меняет. Если база отстаёт от кода или пуста, он останавливается до
+  запуска сервисов и просит запустить с `-Migrate`;
+- с `-Migrate` скрипт показывает ревизию базы и ревизию кода и спрашивает подтверждение (ввести
+  `да`). Затем **обязательно** делает резервную копию базы (`Backup-Local.ps1`); не получилась —
+  отказ, миграций нет. Только после этого выполняются `db-init`, миграции и роли входа — в
+  **локальной базе этого ПК** (том Docker `feelings-pc_pgdata`);
+- **первый запуск** на пустой базе — тоже с `-Migrate`: ревизия базы будет «не определена», копия
+  пустой базы всё равно делается;
+- после `git pull` с новыми миграциями обычный запуск остановится с подсказкой: перед `-Migrate`
+  убедитесь, что копия `.env` и `secrets\` сохранена (§4).
 
 **Автозапуск:** Docker Desktop → Settings → General → «Start Docker Desktop when you sign in to your
 computer». У всех сервисов `restart: unless-stopped`: после входа в Windows поднимаются база, API,
@@ -151,8 +183,9 @@ computer». У всех сервисов `restart: unless-stopped`: после �
 
 1. `docker compose ps` — все сервисы `healthy` (туннель — `running`);
 2. `http://127.0.0.1:8080/api/v1/health` и `/` — 200 (этот адрес доступен только с самого ПК);
-3. контейнер `tunnel` работает, в журнале нет `Permission denied`, `Host key verification failed`,
-   `remote port forwarding failed`;
+3. контейнер `tunnel` работает, в журнале **текущего запуска** контейнера (с момента последнего
+   перезапуска; каждый обрыв — новый запуск, давние восстановленные обрывы не учитываются) нет
+   `Permission denied`, `Host key verification failed`, `remote port forwarding failed`;
 4. `https://<IP>/` — TLS-сертификат принят Windows (издатель, срок), `/api/v1/health` и `/` — 200;
    502 — VPS жив, туннель до ПК не поднят;
 5. `getWebhookInfo` — адрес вебхука `https://<IP>/api/v1/telegram/webhook`, очередь, последняя
@@ -201,21 +234,24 @@ docker compose --env-file infra/tunnel/pc/.env -f infra/deploy/docker-compose.pr
 ## 9. Переход на домен
 
 1. DNS: `A домен → IP VPS`.
-2. VPS: `FEELINGS_PUBLIC_HOST=домен` (`sudo systemctl edit caddy`), `validate`, `reload`.
-   Профиль `shortlived` годится и для домена; вариант «убрать `tls` целиком» из
-   `docs/VPS_TUNNEL_SETUP.md` тоже рабочий (обычный 90-дневный сертификат).
+2. VPS: агент VPS по разделу «Переход на домен позже» `docs/VPS_TUNNEL_SETUP.md` заменяет IP на
+   домен в `/etc/caddy/Caddyfile` — в адресе сайта и в `default_sni` (`bind`, если включён, не
+   меняется), затем `validate` и `reload`. Профиль `shortlived` годится и для домена; вариант
+   «убрать `tls` целиком» тоже рабочий (обычный 90-дневный сертификат).
 3. ПК: в `infra\tunnel\pc\.env` — `FEELINGS_DOMAIN=домен` (единственная правка на ПК; `VPS_HOST` и
-   `known_hosts` остаются с IP), затем `Start-Local.ps1 -NoBuild -NoMigrate -RegisterWebhook`
+   `known_hosts` остаются с IP), затем `Start-Local.ps1 -NoBuild -RegisterWebhook`
    (новый адрес Mini App у API и воркера уведомлений, вебхук и кнопка меню бота).
 4. BotFather: URL Mini App → `https://домен/`.
 
 ## 10. Если на VPS 80/443 уже заняты (nginx)
 
-Порт 80 (или 443) нужен Let's Encrypt для проверки. Вариант без перестройки nginx —
-`infra/tunnel/vps/nginx-acme.conf.example`: nginx на 80 передаёт в Caddy только
-`/.well-known/acme-challenge/`, Caddy слушает HTTPS на **8443** (`CADDY_HTTP_PORT=8081`,
-`CADDY_HTTPS_PORT=8443`; 8443 — разрешённый Telegram порт вебхуков), на ПК
-`FEELINGS_DOMAIN=203.0.113.10:8443`. Справочно, на живом VPS не проверялось.
+Если 80/443 заняты только на другом адресе (Tailscale и т. п.), достаточно `bind` (§2). Если они
+заняты на всех адресах, агент VPS выполняет раздел «Если 80/443 заняты nginx»
+`docs/VPS_TUNNEL_SETUP.md`: в общий блок `/etc/caddy/Caddyfile` добавляются строки `http_port 8081` и
+`https_port 8443`, nginx на 80 передаёт в Caddy только `/.well-known/acme-challenge/`
+(`infra/tunnel/vps/nginx-acme.conf.example`), Caddy принимает HTTPS на **8443** (разрешённый
+Telegram порт вебхуков). На ПК — `FEELINGS_DOMAIN=203.0.113.10:8443`. Справочно, на живом VPS не
+проверялось.
 
 ## Без ключа модели
 
@@ -231,6 +267,14 @@ docker compose --env-file infra/tunnel/pc/.env -f infra/deploy/docker-compose.pr
 - **VPS не хранит данных и ключей проекта**: только Caddy (сертификат VPS) и публичный ключ
   туннеля. Токен бота, ключи шифрования, база, `.env` — только на ПК. Журнал Caddy на VPS — без
   адресов запросов и заголовков, IP укорочены.
+- **Но трафик через VPS идёт в открытом виде.** TLS завершается на VPS: в памяти Caddy на VPS
+  расшифрованы `initData` Telegram, тексты сообщений, токены приглашений и заголовок
+  `X-Telegram-Bot-Api-Secret-Token`. Root на VPS и хостер VPS технически могут их прочитать (дальше
+  к ПК они идут уже внутри SSH). Поэтому VPS — только ваш собственный, с доступом только у вас, и
+  его расположение — часть решения о данных: ТЗ §9.1 п.1 и 152-ФЗ требуют хранить данные
+  россиян в РФ (на стенде — сервер в РФ, допущение Д1). Хранения на VPS нет, но обработка
+  (пересылка) идёт там; VPS вне РФ — только осознанным решением оператора
+  (`docs/DECISIONS.md`, АР-59).
 - **Туннель слушает только `127.0.0.1:18080` на VPS** (`-R 127.0.0.1:…`, `permitlisten`,
   `GatewayPorts no`); снаружи порт закрыт. Ключ туннеля на VPS умеет только это: ни консоли, ни
   других портов, ни прямых пробросов.
@@ -248,5 +292,6 @@ docker compose --env-file infra/tunnel/pc/.env -f infra/deploy/docker-compose.pr
   (`pg_dump -Fc`, копии старше 30 дней удаляются). Копию `.env`/`secrets\` хранить отдельно от
   копий базы. Восстановление — как на стенде (`docs/DEPLOY.md` §10) с командой `docker compose`
   из п.6; на ПК не проверялось.
+- Перед каждой миграцией `Start-Local.ps1 -Migrate` делает копию сам (§5).
 - Удаление всего: `Stop-Local.ps1`, затем `docker volume rm feelings-pc_pgdata feelings-pc_caddy_data feelings-pc_caddy_config`;
   на VPS — откат из `docs/VPS_TUNNEL_SETUP.md`.

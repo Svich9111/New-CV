@@ -17,6 +17,9 @@ jobs:
       # (ревью 0.8, MINOR-5). Сервисный контейнер Actions не принимает аргументы postgres —
       # поэтому сервер запускается шагом docker run.
       A8_SERVER_LOG: ${{ github.workspace }}/.pglog/postgresql.log
+      # caddy adapt для Caddyfile VPS и ПК (tests/test_local_tunnel*.py) обязателен: без бинарника
+      # тесты не пропускаются, а падают (ревью local-tunnel р.1 MINOR-9).
+      FEELINGS_TEST_REQUIRE_CADDY: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v4
@@ -37,6 +40,15 @@ jobs:
           done
           docker exec pg pg_isready -U postgres -d feelings_test -h 127.0.0.1
           test -r "$A8_SERVER_LOG"
+      # Бинарник Caddy — из того же образа, что у стенда (infra/deploy/caddy.Dockerfile), только для
+      # `caddy adapt`/локального запуска в тестах; путь — FEELINGS_TEST_CADDY.
+      - name: Caddy 2.10 для тестов туннеля
+        run: |
+          id=$(docker create caddy:2.10-alpine)
+          docker cp "$id:/usr/bin/caddy" "$RUNNER_TEMP/caddy"
+          docker rm "$id"
+          "$RUNNER_TEMP/caddy" version
+          echo "FEELINGS_TEST_CADDY=$RUNNER_TEMP/caddy" >> "$GITHUB_ENV"
       # test_login_roles.py запускает infra/db/roles.sql настоящим psql (нужен ≥ 15, \getenv).
       - run: psql --version
       - run: make backend-lint

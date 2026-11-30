@@ -13,6 +13,25 @@ set -eu
 : "${TUNNEL_USER:=feelings-tunnel}"
 : "${TUNNEL_REMOTE_PORT:=18080}"
 : "${TUNNEL_TARGET:=caddy:8080}"
+
+# Формат значений из .env проверяется до запуска ssh (защита в глубину: значение, начинающееся с
+# «-», ssh принял бы за опцию; «--» перед адресом — второй уровень того же). Привязку вне
+# 127.0.0.1 не допускают и без этого: аргумент -R всегда начинается с 127.0.0.1, а на VPS
+# действуют permitlisten и GatewayPorts no.
+bad() {
+	echo "tunnel: $1 — недопустимое значение (docs/LOCAL.md, шаг 4)" >&2
+	exit 78
+}
+port_ok() {
+	case $1 in '' | *[!0-9]*) return 1 ;; esac
+	[ "${#1}" -le 5 ] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+port_ok "$VPS_SSH_PORT" || bad "VPS_SSH_PORT (число 1–65535)"
+port_ok "$TUNNEL_REMOTE_PORT" || bad "TUNNEL_REMOTE_PORT (только номер порта: адрес на VPS всегда 127.0.0.1)"
+case $VPS_HOST in -* | *[!A-Za-z0-9.:-]*) bad "VPS_HOST (IPv4, IPv6 или имя хоста)" ;; esac
+case $TUNNEL_USER in -* | *[!A-Za-z0-9._-]*) bad "TUNNEL_USER (латиница, цифры, . _ -)" ;; esac
+case $TUNNEL_TARGET in -* | *[!A-Za-z0-9.:-]* | *:) bad "TUNNEL_TARGET (хост:порт)" ;; esac
+
 # Каталог ключа (том только для чтения) и tmpfs для рабочей копии ключа; переопределяются только
 # в автотестах (backend/tests/test_local_tunnel.py).
 KEY_DIR=${TUNNEL_KEY_MOUNT:-/run/tunnel}
@@ -24,6 +43,12 @@ if [ ! -s "$KEY_DIR/id_ed25519" ]; then
 fi
 if [ ! -s "$KEY_DIR/known_hosts" ]; then
 	echo "tunnel: нет $KEY_DIR/known_hosts — строку ssh-keyscan с VPS сверьте по отпечатку и запишите (New-TunnelKey.ps1 -KnownHostsLine)" >&2
+	exit 78
+fi
+# Файл есть, но строки ключа в нём нет (только комментарии или пустые строки) — ssh отказал бы с
+# невнятным сообщением; говорим прямо.
+if ! grep -Eq '^[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[A-Za-z0-9+/]+=*' "$KEY_DIR/known_hosts"; then
+	echo "tunnel: в $KEY_DIR/known_hosts нет строки ключа VPS («<IP> ssh-ed25519 AAAA…») — запишите строку ssh-keyscan с VPS, сверив отпечаток (New-TunnelKey.ps1 -KnownHostsLine)" >&2
 	exit 78
 fi
 
@@ -53,4 +78,4 @@ exec ssh -F /dev/null -N -T \
 	-o LogLevel=ERROR \
 	-p "$VPS_SSH_PORT" \
 	-R "127.0.0.1:${TUNNEL_REMOTE_PORT}:${TUNNEL_TARGET}" \
-	"${TUNNEL_USER}@${VPS_HOST}"
+	-- "${TUNNEL_USER}@${VPS_HOST}"

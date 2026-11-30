@@ -40,10 +40,20 @@ if (-not $id) {
     Fail 'контейнер tunnel не запущен (docker compose ps tunnel; журнал — docker compose logs tunnel)'
 } else {
     $restarts = (& docker inspect -f '{{.RestartCount}}' $id | Out-String).Trim()
+    $started = (& docker inspect -f '{{.State.StartedAt}}' $id | Out-String).Trim()
     Write-Ok "tunnel работает, перезапусков: $restarts"
+    # Журнал — только текущего запуска контейнера: каждый обрыв (ssh завершается) — новый запуск,
+    # поэтому ошибки прошлых, уже восстановленных обрывов здесь не видны и тревоги не дают.
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $log = (& docker logs --tail 50 $id 2>&1 | Out-String) } finally { $ErrorActionPreference = $prev }
+    try { $log = (& docker logs --since $started $id 2>&1 | Out-String) } finally { $ErrorActionPreference = $prev }
+    try {
+        # .NET разбирает не больше 7 знаков дробной части секунд, Docker пишет 9.
+        $since = [DateTimeOffset]::Parse(($started -replace '(\.\d{7})\d+', '$1'), [Globalization.CultureInfo]::InvariantCulture)
+        $up = [int]([DateTimeOffset]::UtcNow - $since).TotalSeconds
+        Write-Host "      текущий запуск: $up с назад"
+        if ($up -lt 30) { Write-Host '      туннель только что перезапущен — повторите проверку через минуту' -ForegroundColor Yellow }
+    } catch { Write-Host "      время запуска: $started" }
     foreach ($pattern in @('Permission denied', 'Host key verification failed', 'remote port forwarding failed', 'REMOTE HOST IDENTIFICATION HAS CHANGED', 'Connection refused', 'timed out')) {
         if ($log -match [regex]::Escape($pattern)) { Fail "в журнале туннеля: $pattern (docs/LOCAL.md, «Если не работает»)" }
     }

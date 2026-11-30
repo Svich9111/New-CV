@@ -98,6 +98,10 @@ def main() -> int:
     admin_token_file = base / "admin-token.txt"
     secrets_dir = base / "secrets"
     superuser_file = secrets_dir / "postgres_superuser_password"
+    # Шаблон нужен только для нового .env; его нет — отказ до создания любых файлов.
+    if not env.exists() and not args.example.is_file():
+        print(f"нет шаблона {args.example} — ни один файл не создан", file=sys.stderr)
+        return 2
     secrets_dir.mkdir(mode=0o700, exist_ok=True)
     os.chmod(secrets_dir, 0o700)
     if not superuser_file.exists():
@@ -108,7 +112,9 @@ def main() -> int:
     if not env.exists():
         _write_private(env, args.example.read_text(encoding="utf-8"))
         print(f"создан {env.name} из {args.example.name}")
-    if env.stat().st_mode & 0o077:
+    # В Windows права POSIX не действуют (там доступ задаёт icacls, Start-Local.ps1), а st_mode
+    # всегда «доступен всем» — сообщение печаталось бы при каждом запуске.
+    if os.name != "nt" and env.stat().st_mode & 0o077:
         os.chmod(env, 0o600)
         print(f"права {env.name} исправлены на 600")
     lines = env.read_text(encoding="utf-8").splitlines()

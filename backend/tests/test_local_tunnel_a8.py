@@ -128,7 +128,7 @@ def _template(env: dict[str, str]) -> list[str]:
         "-o", "ConnectTimeout=20", "-o", "LogLevel=ERROR",
         "-p", env["VPS_SSH_PORT"],
         "-R", f"127.0.0.1:{env['TUNNEL_REMOTE_PORT']}:{env['TUNNEL_TARGET']}",
-        f"{env['TUNNEL_USER']}@{env['VPS_HOST']}",
+        "--", f"{env['TUNNEL_USER']}@{env['VPS_HOST']}",
     ]  # fmt: skip
 
 
@@ -690,8 +690,11 @@ def test_gen_secrets_missing_example_fails_without_env(tmp_path: Path) -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    reason="MAJOR-1 (A6, local-tunnel-review-r1): LOCAL.md §2/§9/§10 велит менять адрес и "
-    "каталог ACME переменными юнита Caddy, а Caddyfile из VPS_TUNNEL_SETUP.md их не читает",
+    reason="MAJOR-1 (A6, local-tunnel-review-r1) исправлен иначе: переменных окружения у Caddy "
+    "на VPS больше нет нигде (LOCAL.md, VPS_TUNNEL_SETUP.md, шаблон), поэтому `assert wanted` "
+    "ложно и тест по смыслу неприменим — ждёт переписывания A8 (решение A0, раунд 1). Замена "
+    "проверки: test_local_tunnel.py::test_vps_caddy_has_no_environment_variables, "
+    "test_vps_template_is_doc_caddyfile",
 )
 def test_local_md_vps_variables_exist_in_vps_instruction_caddyfile() -> None:
     """Каждая переменная Caddy, которую LOCAL.md велит задать на VPS, должна действовать в
@@ -713,11 +716,6 @@ def test_local_md_vps_variables_exist_in_vps_instruction_caddyfile() -> None:
     assert not missing, missing
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="MAJOR-2 (A6, local-tunnel-review-r1): Start-Local.ps1 выполняет миграции по "
-    "умолчанию, без подтверждения оператора и без резервной копии (CLAUDE.md, RoadMap §4, АР-4)",
-)
 def test_start_local_migrations_are_opt_in_with_backup() -> None:
     ps = (PC / "Start-Local.ps1").read_text(encoding="utf-8-sig")
     code = _code(ps)

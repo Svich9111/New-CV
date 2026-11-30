@@ -53,6 +53,51 @@ function Invoke-Dc {
     if ($LASTEXITCODE -ne 0) { throw "docker compose $($args -join ' '): код $LASTEXITCODE" }
 }
 
+function Invoke-DcCapture {
+    # Как Invoke-Dc, но без исключения: вывод (stdout и stderr) и код возврата. Для команд только
+    # на чтение (alembic current/heads), где ненулевой код — ответ, а не сбой.
+    $dcArgs = @('compose', '--env-file', $EnvFile, '-f', $ProdCompose, '-f', $TunnelCompose) + $args
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = (& docker @dcArgs 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    return [pscustomobject]@{ Code = $code; Text = $out }
+}
+
+function Test-ComposeVersion {
+    # Тег !override в docker-compose.tunnel.yml поддерживается с Docker Compose 2.24.4: в более
+    # старых версиях порты 80/443 стенда не снимаются или файл не читается.
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $raw = (& docker compose version --short 2>$null | Out-String).Trim() }
+    finally { $ErrorActionPreference = $prev }
+    $m = [regex]::Match($raw, '(\d+)\.(\d+)\.(\d+)')
+    if (-not $m.Success) { throw "Не удалось узнать версию Docker Compose ('$raw'): нужна 2.24.4 или новее." }
+    $ver = [version]"$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
+    if ($ver -lt [version]'2.24.4') {
+        throw "Docker Compose $ver: нужна 2.24.4 или новее (обновите Docker Desktop), docs/LOCAL.md §0."
+    }
+}
+
+function Protect-UserOnly([string]$Path) {
+    # Доступ только текущей учётной записи Windows: наследование прав от C:\ («Прошедшие проверку:
+    # изменение») отключается. chmod 600 из gen_secrets.py в Windows ничего не делает.
+    if (-not (Test-Path $Path)) { return }
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $targets = @(Get-Item -Force $Path)
+    if ($targets[0].PSIsContainer) {
+        & icacls $Path /inheritance:r /grant:r "${me}:(OI)(CI)F" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls $Path : код $LASTEXITCODE" }
+        $targets = @(Get-ChildItem -Force -Recurse -File $Path)
+    }
+    foreach ($f in $targets) {
+        & icacls $f.FullName /inheritance:r /grant:r "${me}:F" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls $($f.FullName) : код $LASTEXITCODE" }
+    }
+}
+
 function Get-PublicBase([hashtable]$Cfg) {
     # https://<FEELINGS_DOMAIN> — тот же адрес, что FEELINGS_WEBAPP_URL у API (без «/» в конце).
     return 'https://' + $Cfg['FEELINGS_DOMAIN']
