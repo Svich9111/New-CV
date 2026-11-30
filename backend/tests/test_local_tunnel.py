@@ -1108,3 +1108,15 @@ def test_gen_secrets_missing_example_creates_nothing(tmp_path: Path) -> None:
     assert r.returncode == 2
     assert "нет шаблона" in r.stderr and "Traceback" not in r.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+def test_nginx_acme_example_is_only_location_block() -> None:
+    """Пример для nginx копируют целиком: вне комментариев — ровно один блок location (MINOR-A r2)."""
+    text = (ROOT / "infra/tunnel/vps/nginx-acme.conf.example").read_text(encoding="utf-8")
+    code = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    assert code == [
+        "location ^~ /.well-known/acme-challenge/ {",
+        "    proxy_pass http://127.0.0.1:8081;",
+        "    proxy_set_header Host $host;",
+        "}",
+    ]

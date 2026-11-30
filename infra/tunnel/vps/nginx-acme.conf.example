@@ -10,9 +10,6 @@
 # Блок location — в server{} nginx, который отвечает на порт 80 для этого IP (обычно
 # default_server). Затем: sudo nginx -t && sudo systemctl reload nginx; в файрволе открыть 8443/tcp.
 
-location — в server{} nginx, который отвечает на порт 80 для этого IP (обычно
-# default_server). Затем: sudo nginx -t && sudo systemctl reload nginx; в файрволе открыть 8443/tcp.
-
 location ^~ /.well-known/acme-challenge/ {
     proxy_pass http://127.0.0.1:8081;
     proxy_set_header Host $host;
