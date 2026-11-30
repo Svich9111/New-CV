@@ -15,7 +15,12 @@
 - согласованность docs/VPS_TUNNEL_SETUP.md и infra/tunnel/vps: Caddyfile (в том числе
   ``caddy adapt`` обоих), блок Match, строка authorized_keys (+ New-TunnelKey.ps1, LOCAL.md);
 - секреты: шаблон ``.env`` ПК, отсутствие реальных IP/токенов в документации VPS,
-  ``gen_secrets.py`` с ``--example`` и без него.
+  ``gen_secrets.py`` с ``--example`` и без него;
+- раунд 2: формат значений .env в точке входа туннеля (код 78), known_hosts из комментариев,
+  ``gen_secrets.py`` без шаблона (код 2, файлов нет); настоящий Caddy: ``bind`` — только
+  заданный адрес (и у переадресации HTTP→HTTPS), админ-интерфейс — loopback; цепочка
+  Caddy VPS → Caddy ПК — поддельные X-Forwarded-* клиента до API не доходят; LOCAL.md
+  управляет VPS только через docs/VPS_TUNNEL_SETUP.md.
 
 Данные выдуманные. ТЗ: раздел 9 (безопасность, секреты), 10 (инфраструктура), ФТ-25/26
 (хранение и защита данных), DECISIONS АР-33/АР-45 (staging)."""
@@ -25,13 +30,21 @@
 
 from __future__ import annotations
 
+import contextlib
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
+import ssl
 import stat
 import subprocess
+import threading
+import time
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -488,8 +501,8 @@ def test_vps_caddyfile_static_rules(source: str) -> None:
 
 @pytest.mark.skipif(CADDY is None, reason="нет caddy — caddy adapt не проверен")
 def test_doc_and_template_caddyfile_adapt_equal(tmp_path: Path) -> None:
-    """``caddy adapt`` текста из задания агенту VPS (IP подставлен, staging) и шаблона с теми же
-    значениями переменных дают одинаковый JSON (кроме явных http_port/https_port шаблона)."""
+    """``caddy adapt`` текста из задания агенту VPS (IP подставлен, staging) и справочного шаблона
+    дают одинаковый JSON (кроме явных http_port/https_port шаблона)."""
     doc = tmp_path / "doc.Caddyfile"
     doc.write_text(_doc_caddyfile().replace("<IP>", "203.0.113.10"), encoding="utf-8")
     env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
@@ -503,13 +516,8 @@ def test_doc_and_template_caddyfile_adapt_equal(tmp_path: Path) -> None:
         return json.loads(r.stdout)  # type: ignore[no-any-return]
 
     d = adapt(doc, {})
-    t = adapt(
-        VPS / "Caddyfile",
-        {
-            "FEELINGS_PUBLIC_HOST": "203.0.113.10",
-            "FEELINGS_ACME_DIR": "https://acme-staging-v02.api.letsencrypt.org/directory",
-        },
-    )
+    # Раунд 2: переменных окружения у Caddy VPS нет — шаблон адаптируется как есть.
+    t = adapt(VPS / "Caddyfile", {})
     assert t["apps"]["http"].pop("http_port") == 80
     assert t["apps"]["http"].pop("https_port") == 443
     for pol in t["apps"]["tls"]["automation"]["policies"]:
@@ -685,35 +693,68 @@ def test_gen_secrets_missing_example_fails_without_env(tmp_path: Path) -> None:
     assert not (tmp_path / ".env").exists()
 
 
-# ============================================== подтверждение замечаний A6 (строгий xfail)
+# ======================================================= подтверждение замечаний A6
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="MAJOR-1 (A6, local-tunnel-review-r1) исправлен иначе: переменных окружения у Caddy "
-    "на VPS больше нет нигде (LOCAL.md, VPS_TUNNEL_SETUP.md, шаблон), поэтому `assert wanted` "
-    "ложно и тест по смыслу неприменим — ждёт переписывания A8 (решение A0, раунд 1). Замена "
-    "проверки: test_local_tunnel.py::test_vps_caddy_has_no_environment_variables, "
-    "test_vps_template_is_doc_caddyfile",
+_VPS_VARS = (
+    "FEELINGS_PUBLIC_HOST",
+    "FEELINGS_ACME_DIR",
+    "CADDY_HTTP_PORT",
+    "CADDY_HTTPS_PORT",
+    "systemctl edit caddy",
+    "--environ",
+    "Environment=",
+    "{$",
 )
-def test_local_md_vps_variables_exist_in_vps_instruction_caddyfile() -> None:
-    """Каждая переменная Caddy, которую LOCAL.md велит задать на VPS, должна действовать в
-    Caddyfile, который агент VPS ставит буквально по docs/VPS_TUNNEL_SETUP.md."""
+
+
+def _paragraphs(text: str) -> list[str]:
+    """Абзацы и пункты списков Markdown (вне блоков кода)."""
+    prose = re.sub(r"```.*?```", "", text, flags=re.S)
+    out: list[str] = []
+    for block in re.split(r"\n\s*\n", prose):
+        out.extend(re.split(r"\n(?=\s*(?:-|\d+\.) )", block))
+    return [p for p in out if p.strip()]
+
+
+def test_local_md_vps_settings_only_via_vps_instruction() -> None:
+    """Раунд 2, MAJOR-1 A6 (исправлен единой процедурой, АР-59): LOCAL.md не управляет Caddy на
+    VPS переменными окружения и не даёт своих команд для VPS; каждое место LOCAL.md, где VPS
+    что-то меняет, отсылает к docs/VPS_TUNNEL_SETUP.md, а названные разделы и шаги там есть.
+    ТЗ §9.1 п.3 (HTTPS только через Caddy VPS), §10 (инфраструктура)."""
     local = DOC_LOCAL.read_text(encoding="utf-8")
-    wanted = {
-        v
-        for v in (
-            "FEELINGS_PUBLIC_HOST",
-            "FEELINGS_ACME_DIR",
-            "CADDY_HTTP_PORT",
-            "CADDY_HTTPS_PORT",
+    vps = DOC_VPS.read_text(encoding="utf-8")
+    # 1. Ни переменных Caddy VPS, ни способа их задать.
+    found = [v for v in _VPS_VARS if v in local]
+    assert not found, found
+    # 2. Блоки кода LOCAL.md — только для ПК: команд VPS (sudo, systemctl, caddy, sshd, apt) нет.
+    for block in re.findall(r"```[a-z]*\n(.*?)```", local, re.S):
+        bad = re.findall(
+            r"^\s*(?:sudo|systemctl|caddy|sshd|apt(?:-get)?|useradd|usermod|ufw)\b", block, re.M
         )
-        if v in local
-    }
-    assert wanted
-    doc = _doc_caddyfile()
-    missing = sorted(v for v in wanted if "{$" + v not in doc)
-    assert not missing, missing
+        assert not bad, block
+    # 3. Каждый абзац о правке VPS ссылается на единую процедуру.
+    # (агент VPS как исполнитель; «пришлёт»/«передайте агенту VPS» — передача данных, не правка)
+    vps_edit = re.compile(r"/etc/caddy/Caddyfile|\bагент (?:на )?VPS (?!пришл)|;\s+на VPS — ")
+    paras = [p for p in _paragraphs(local) if vps_edit.search(p)]
+    assert paras, "LOCAL.md не говорит о настройке VPS вовсе — тест устарел"
+    for p in paras:
+        assert "VPS_TUNNEL_SETUP.md" in p, p
+    # 4. Разделы «…» и шаги, на которые LOCAL.md ссылается рядом с VPS_TUNNEL_SETUP.md, существуют.
+    headings = re.findall(r"^#{2,3} (.+)$", vps, re.M)
+    for p in paras + [p for p in _paragraphs(local) if "VPS_TUNNEL_SETUP" in p]:
+        for name in re.findall(r"«([^»]+)»", p):
+            if name.startswith(("Если", "Переход", "Откат")):
+                assert any(h.startswith(name) for h in headings), (name, headings)
+        for step in re.findall(r"шаг (\d+)", p):
+            assert any(h.startswith(f"Шаг {step}.") for h in headings), step
+    # 5. Команды применения правки, названные в LOCAL.md, — дословно из процедуры VPS.
+    for cmd in re.findall(r"`(sudo [^`]+)`", local):
+        assert cmd in vps, cmd
+    # 6. Справочные копии не выдаются за процедуру.
+    assert "**единственная** процедура" in local
+    tmpl = (VPS / "Caddyfile").read_text(encoding="utf-8")
+    assert "ЕДИНСТВЕННАЯ процедура настройки VPS — docs/VPS_TUNNEL_SETUP.md" in tmpl
 
 
 def test_start_local_migrations_are_opt_in_with_backup() -> None:
@@ -723,3 +764,454 @@ def test_start_local_migrations_are_opt_in_with_backup() -> None:
     # Миграции — только по явному ключу (-Migrate) или подтверждению, и после резервной копии.
     assert re.search(r"\[switch\]\$Migrate\b", code) or "Read-Host" in code
     assert code.index("Backup-Local") < code.index("run --rm migrate")
+
+
+# ================================================================ раунд 2: новые негативные
+
+
+@pytest.mark.parametrize(
+    ("var", "value"),
+    [
+        ("VPS_SSH_PORT", "0"),
+        ("VPS_SSH_PORT", "65536"),
+        ("VPS_SSH_PORT", "99999999999999999999"),
+        ("VPS_SSH_PORT", "ssh"),
+        ("VPS_SSH_PORT", "22a"),
+        ("VPS_SSH_PORT", "-22"),
+        ("VPS_SSH_PORT", "+22"),
+        ("VPS_SSH_PORT", " 22"),
+        ("VPS_SSH_PORT", "0x16"),
+        ("TUNNEL_REMOTE_PORT", "0"),
+        ("TUNNEL_REMOTE_PORT", "65536"),
+        ("TUNNEL_REMOTE_PORT", "abc"),
+        ("TUNNEL_REMOTE_PORT", "1808O"),
+        ("TUNNEL_REMOTE_PORT", "127.0.0.1:18080"),
+        ("VPS_HOST", "203.0.113.10 203.0.113.11"),
+        ("VPS_HOST", "203.0.113.10\t-g"),
+        ("VPS_HOST", "-203.0.113.10"),
+        ("VPS_HOST", "-"),
+        ("VPS_HOST", "root@203.0.113.11"),
+        ("VPS_HOST", "203.0.113.10;id"),
+        ("VPS_HOST", "$(id)"),
+        ("VPS_HOST", "vps_example"),
+        ("TUNNEL_USER", "-feelings-tunnel"),
+        ("TUNNEL_USER", "-"),
+        ("TUNNEL_USER", "feelings tunnel"),
+        ("TUNNEL_USER", "feelings-tunnel@203.0.113.11"),
+        ("TUNNEL_USER", "feelings:tunnel"),
+        ("TUNNEL_USER", "пользователь"),
+        ("TUNNEL_USER", "feelings-tunnel\n-g"),
+    ],
+)
+def test_tunnel_entrypoint_validates_format(tun: dict[str, str], var: str, value: str) -> None:
+    """Раунд 2, Н-1: формат значений .env проверяется точкой входа (порт — число 1–65535; хост —
+    без пробелов, «@» и начального «-»; пользователь — без начального «-»): код 78, переменная
+    названа, ssh не запускается, копии ключа нет. ТЗ §9 (безопасность)."""
+    tun[var] = value
+    r = _run(tun)
+    assert r.returncode == 78, (r.returncode, r.stderr)
+    assert var in r.stderr
+    assert not Path(tun["FAKE_SSH_ARGS"]).exists()
+    assert not (Path(tun["TMPDIR"]) / "id_ed25519").exists()
+
+
+@pytest.mark.parametrize(
+    ("var", "value"),
+    [
+        ("VPS_SSH_PORT", "1"),
+        ("VPS_SSH_PORT", "65535"),
+        ("TUNNEL_REMOTE_PORT", "1"),
+        ("TUNNEL_REMOTE_PORT", "65535"),
+        ("VPS_HOST", "2001:db8::10"),
+        ("VPS_HOST", "vps-1.example.org"),
+        ("TUNNEL_USER", "feelings-tunnel"),
+        ("TUNNEL_USER", "tunnel_2.x-"),
+    ],
+)
+def test_tunnel_entrypoint_accepts_boundary_values(
+    tun: dict[str, str], var: str, value: str
+) -> None:
+    """Контроль к проверке формата: граничные допустимые значения проходят, argv — эталонный
+    (проверка не отсекает законные настройки)."""
+    tun[var] = value
+    r = _run(tun)
+    assert r.returncode == 0, r.stderr
+    assert _args(tun) == _template(tun)
+    forwards = [a for a in _args(tun) if a.startswith("127.0.0.1:")]
+    assert forwards == [f"127.0.0.1:{tun['TUNNEL_REMOTE_PORT']}:caddy:8080"]
+
+
+def test_tunnel_destination_after_double_dash(tun: dict[str, str]) -> None:
+    """``--`` стоит ровно перед назначением и встречается один раз: опции после него ssh не
+    разбирает (второй уровень защиты от значения, похожего на опцию)."""
+    assert _run(tun).returncode == 0
+    args = _args(tun)
+    assert args.count("--") == 1
+    assert args[-2:] == ["--", f"{tun['TUNNEL_USER']}@{tun['VPS_HOST']}"]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "# 203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE\n",
+        "#203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE\n",
+        "# первая\n#вторая\n\n",
+        "\r\n# комментарий Windows\r\n\r\n",
+        "\t\n   \n",
+        "203.0.113.10 ssh-ed25519\n",
+    ],
+)
+def test_tunnel_known_hosts_comments_only_refused(tun: dict[str, str], content: str) -> None:
+    """Раунд 2, Н-2: known_hosts из одних комментариев/пустых строк (или без ключа) — код 78 и
+    понятное сообщение точки входа, ssh не запускается, копии ключа нет."""
+    (Path(tun["TUNNEL_KEY_MOUNT"]) / "known_hosts").write_text(content, encoding="utf-8")
+    r = _run(tun)
+    assert r.returncode == 78, r.stderr
+    assert "known_hosts" in r.stderr and "нет строки ключа" in r.stderr
+    assert not Path(tun["FAKE_SSH_ARGS"]).exists()
+    assert not (Path(tun["TMPDIR"]) / "id_ed25519").exists()
+
+
+def test_tunnel_known_hosts_comment_plus_key_accepted(tun: dict[str, str]) -> None:
+    """Контроль: комментарий над настоящей строкой ssh-keyscan не мешает."""
+    (Path(tun["TUNNEL_KEY_MOUNT"]) / "known_hosts").write_text(
+        "# VPS, сверено по отпечатку\n203.0.113.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE\n",
+        encoding="utf-8",
+    )
+    r = _run(tun)
+    assert r.returncode == 0, r.stderr
+    assert _args(tun) == _template(tun)
+
+
+def test_gen_secrets_missing_example_exit_2_creates_nothing(tmp_path: Path) -> None:
+    """Раунд 2, Н-3: шаблона нет — код 2, без трассировки, в каталоге не появилось ни одного
+    файла (ни .env, ни secrets/). CLAUDE.md: секреты — только в .env."""
+    r = _gen("--dir", str(tmp_path), "--example", str(tmp_path / "нет.example"))
+    assert r.returncode == 2, r.stderr
+    assert "Traceback" not in r.stderr and "нет шаблона" in r.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_gen_secrets_example_is_directory_exit_2(tmp_path: Path) -> None:
+    """Шаблон — каталог, а не файл: тот же отказ до создания файлов."""
+    tmpl = tmp_path / "tmpl"
+    tmpl.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    r = _gen("--dir", str(out), "--example", str(tmpl))
+    assert r.returncode == 2, r.stderr
+    assert list(out.iterdir()) == []
+
+
+def test_gen_secrets_missing_example_ok_when_env_exists(tmp_path: Path) -> None:
+    """Шаблон нужен только для нового .env: при существующем .env его отсутствие не мешает и
+    .env не меняется (повторный запуск после переноса каталога)."""
+    # Код 1 — «остались переменные задать вручную» (токен бота и т. п.), не ошибка шаблона.
+    assert _gen("--dir", str(tmp_path), "--example", str(PC_EXAMPLE)).returncode == 1
+    before = (tmp_path / ".env").read_bytes()
+    r = _gen("--dir", str(tmp_path), "--example", str(tmp_path / "нет.example"))
+    assert r.returncode == 1, r.stderr
+    assert "нет шаблона" not in r.stderr and "задать вручную" in r.stdout
+    assert (tmp_path / ".env").read_bytes() == before
+
+
+# ------------------------------------------------------------ настоящий caddy: bind и цепочка
+
+_TEST_IP = "203.0.113.10"
+
+
+def _free_port(host: str = "127.0.0.1") -> int:
+    with socket.socket() as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+def _listen_addrs(port: int) -> set[str]:
+    """Адреса, на которых слушает TCP-порт (по /proc/net/tcp и tcp6)."""
+    found: set[str] = set()
+    for name, fam in (("/proc/net/tcp", socket.AF_INET), ("/proc/net/tcp6", socket.AF_INET6)):
+        path = Path(name)
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines()[1:]:
+            parts = line.split()
+            hexaddr, hexport = parts[1].split(":")
+            if parts[3] != "0A" or int(hexport, 16) != port:
+                continue
+            raw = bytes.fromhex(hexaddr)
+            if fam == socket.AF_INET:
+                found.add(socket.inet_ntop(fam, raw[::-1]))
+            else:
+                found.add(
+                    socket.inet_ntop(fam, b"".join(raw[i : i + 4][::-1] for i in range(0, 16, 4)))
+                )
+    return found
+
+
+@contextlib.contextmanager
+def _caddy(config: Path, home: Path, *addrs: tuple[str, int]) -> Iterator[None]:
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "XDG_DATA_HOME": str(home / "data"),
+        "XDG_CONFIG_HOME": str(home / "config"),
+    }
+    proc = subprocess.Popen(
+        [CADDY or "caddy", "run", "--config", str(config), "--adapter", "caddyfile"],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        deadline = time.monotonic() + 30
+        pending = set(addrs)
+        while pending:
+            if proc.poll() is not None:
+                pytest.fail(f"caddy завершился: {proc.stderr.read() if proc.stderr else ''}")
+            assert time.monotonic() < deadline, f"caddy не слушает {pending}"
+            for addr in list(pending):
+                with socket.socket() as s:
+                    s.settimeout(0.2)
+                    if s.connect_ex(addr) == 0:
+                        pending.discard(addr)
+            time.sleep(0.1)
+        yield
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10)
+
+
+needs_real_caddy = pytest.mark.skipif(
+    CADDY is None and not os.environ.get("FEELINGS_TEST_REQUIRE_CADDY"),
+    reason="нет caddy — запуск не проверен",
+)
+needs_proc = pytest.mark.skipif(not Path("/proc/net/tcp").exists(), reason="нет /proc/net/tcp")
+
+
+def _vps_run_config(
+    *, bind: str | None, http_p: int, https_p: int, admin: str | None, acme: str | None = None
+) -> str:
+    """Справочный Caddyfile VPS для локального запуска: порты свободные, ACME недоступен (сеть
+    не нужна) или ``tls internal``; ``bind`` — раскомментирован с заданным адресом."""
+    text = (VPS / "Caddyfile").read_text(encoding="utf-8")
+    if bind is not None:
+        out = text.replace(f"\t# bind {_TEST_IP}\n", f"\tbind {bind}\n")
+        assert out != text
+        text = out
+    for old, new in (("\thttp_port 80\n", f"\thttp_port {http_p}\n"),
+                     ("\thttps_port 443\n", f"\thttps_port {https_p}\n")):  # fmt: skip
+        assert old in text
+        text = text.replace(old, new)
+    if admin is not None:
+        text = text.replace("\n{\n", f"\n{{\n\tadmin {admin}\n", 1)
+    if acme == "internal":
+        out = re.sub(r"\n\ttls \{\n.*?\n\t\}\n", "\n\ttls internal\n", text, count=1, flags=re.S)
+        assert out != text
+        text = out.replace("\n{\n", "\n{\n\tskip_install_trust\n", 1)
+    else:
+        text = re.sub(r"(\n\t\t\tdir )\S+", r"\1https://127.0.0.1:9/directory", text, count=1)
+    return text
+
+
+@needs_real_caddy
+@needs_proc
+@pytest.mark.parametrize("bound", ["127.0.0.3", "127.0.0.7"])
+def test_vps_caddy_bind_listens_only_given_address(tmp_path: Path, bound: str) -> None:
+    """Раунд 2 (bind, АР-59): с ``bind <адрес>`` настоящий Caddy слушает 80/443 (здесь —
+    свободные порты) только на этом адресе: ни 0.0.0.0, ни ``::``, в том числе у автоматической
+    переадресации HTTP→HTTPS; на 127.0.0.1 те же порты закрыты; HTTP на заданном адресе — это
+    переадресация на https, а не прокси. Админ-интерфейс — только 127.0.0.1. ТЗ §9.1 п.3."""
+    assert CADDY, "FEELINGS_TEST_CADDY не задан, а caddy обязателен"
+    http_p, https_p, admin_p = _free_port(), _free_port(), _free_port()
+    cfg = tmp_path / "Caddyfile"
+    cfg.write_text(
+        _vps_run_config(bind=bound, http_p=http_p, https_p=https_p, admin=f"127.0.0.1:{admin_p}"),
+        encoding="utf-8",
+    )
+    with _caddy(cfg, tmp_path, (bound, http_p), (bound, https_p), ("127.0.0.1", admin_p)):
+        for port in (http_p, https_p):
+            assert _listen_addrs(port) == {bound}, (port, _listen_addrs(port))
+            with socket.socket() as s:
+                s.settimeout(1)
+                assert s.connect_ex(("127.0.0.1", port)) != 0, port
+        assert _listen_addrs(admin_p) == {"127.0.0.1"}
+        conn = http.client.HTTPConnection(bound, http_p, timeout=10)
+        conn.request("GET", "/api/v1/health", headers={"Host": _TEST_IP})
+        resp = conn.getresponse()
+        assert resp.status in (301, 302, 307, 308), resp.status
+        assert resp.getheader("Location", "").startswith(f"https://{_TEST_IP}")
+        conn.close()
+
+
+@needs_real_caddy
+@needs_proc
+def test_vps_caddy_without_bind_is_wildcard_control(tmp_path: Path) -> None:
+    """Контроль к тесту bind: без ``bind`` тот же Caddy слушает на всех адресах — значит,
+    проверка по /proc действительно различает wildcard и отдельный адрес."""
+    assert CADDY, "FEELINGS_TEST_CADDY не задан, а caddy обязателен"
+    http_p, https_p, admin_p = _free_port(), _free_port(), _free_port()
+    cfg = tmp_path / "Caddyfile"
+    cfg.write_text(
+        _vps_run_config(bind=None, http_p=http_p, https_p=https_p, admin=f"127.0.0.1:{admin_p}"),
+        encoding="utf-8",
+    )
+    with _caddy(cfg, tmp_path, ("127.0.0.1", http_p), ("127.0.0.1", https_p)):
+        for port in (http_p, https_p):
+            assert _listen_addrs(port) & {"0.0.0.0", "::"}, _listen_addrs(port)  # noqa: S104
+
+
+@needs_real_caddy
+@needs_proc
+def test_vps_caddy_default_admin_only_loopback(tmp_path: Path) -> None:
+    """Справочный Caddyfile VPS не задаёт ``admin`` — действует умолчание Caddy. Проверяем
+    именно его (без подмены): админ-интерфейс 2019 слушает только loopback, не wildcard
+    (VPS_TUNNEL_SETUP.md, шаг 4: «только 127.0.0.1:2019 (или [::1]:2019)»)."""
+    assert CADDY, "FEELINGS_TEST_CADDY не задан, а caddy обязателен"
+    tmpl = _code((VPS / "Caddyfile").read_text(encoding="utf-8"))
+    assert not re.search(r"^\s*admin\b", tmpl, re.M)
+    assert not re.search(r"^\s*admin\b", _code(_doc_caddyfile()), re.M)
+    if _listen_addrs(2019):
+        pytest.skip("порт 2019 занят другим процессом")
+    http_p, https_p = _free_port(), _free_port()
+    cfg = tmp_path / "Caddyfile"
+    cfg.write_text(
+        _vps_run_config(bind="127.0.0.3", http_p=http_p, https_p=https_p, admin=None),
+        encoding="utf-8",
+    )
+    with _caddy(cfg, tmp_path, ("127.0.0.3", https_p)):
+        deadline = time.monotonic() + 10
+        while not _listen_addrs(2019) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        addrs = _listen_addrs(2019)
+        assert addrs, "админ-интерфейс не поднялся"
+        assert addrs <= {"127.0.0.1", "::1"}, addrs
+
+
+class _Echo(BaseHTTPRequestHandler):
+    """Подставной API: возвращает заголовки, которые до него дошли."""
+
+    def do_GET(self) -> None:
+        body = json.dumps({k.lower(): v for k, v in self.headers.items()}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+
+_SPOOF = {
+    "X-Forwarded-Proto": "http",
+    "X-Forwarded-For": "10.66.0.1, 192.0.2.66",
+    "X-Forwarded-Host": "evil.example",
+}
+
+
+@contextlib.contextmanager
+def _chain(tmp_path: Path) -> Iterator[tuple[int, int, int]]:
+    """Цепочка как в продуктиве, на одном хосте: Caddy VPS (справочный Caddyfile, ``tls
+    internal`` вместо ACME) → «туннель» (127.0.0.1:порт) → Caddy ПК (итог caddy-http.sh из
+    Caddyfile стенда) → подставной API. Возвращает (http VPS, https VPS, порт ПК)."""
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Echo)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        pc_p, http_p, https_p = _free_port(), _free_port(), _free_port()
+        pc_out = tmp_path / "pc.Caddyfile"
+        r = _caddy_http(DEPLOY / "Caddyfile", pc_out)
+        assert r.returncode == 0, r.stderr
+        pc = pc_out.read_text(encoding="utf-8")
+        assert "trusted_proxies static private_ranges" in pc
+        pc = pc.replace("http://:8080 {", f"http://:{pc_p} {{\n\tbind 127.0.0.1")
+        pc = pc.replace("api:8000", f"127.0.0.1:{srv.server_address[1]}")
+        pc = pc.replace("\n{\n", "\n{\n\tadmin off\n", 1)
+        (tmp_path / "pc").mkdir()
+        (tmp_path / "pc" / "Caddyfile").write_text(pc, encoding="utf-8")
+        vps = _vps_run_config(
+            bind="127.0.0.1", http_p=http_p, https_p=https_p, admin="off", acme="internal"
+        )
+        vps = vps.replace("reverse_proxy 127.0.0.1:18080", f"reverse_proxy 127.0.0.1:{pc_p}")
+        assert f"reverse_proxy 127.0.0.1:{pc_p}" in vps
+        (tmp_path / "vps").mkdir()
+        (tmp_path / "vps" / "Caddyfile").write_text(vps, encoding="utf-8")
+        with (
+            _caddy(tmp_path / "pc" / "Caddyfile", tmp_path / "pc", ("127.0.0.1", pc_p)),
+            _caddy(tmp_path / "vps" / "Caddyfile", tmp_path / "vps", ("127.0.0.1", https_p)),
+        ):
+            yield http_p, https_p, pc_p
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _https_get(port: int, headers: dict[str, str], source: str) -> tuple[int, dict[str, str]]:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # сертификат tls internal; проверяется не TLS, а заголовки
+    deadline = time.monotonic() + 20
+    while True:
+        conn = http.client.HTTPSConnection(
+            "127.0.0.1", port, timeout=10, context=ctx, source_address=(source, 0)
+        )
+        try:
+            conn.request("GET", "/api/v1/echo", headers={"Host": _TEST_IP, **headers})
+            resp = conn.getresponse()
+            body = resp.read()
+            return resp.status, (json.loads(body) if resp.status == 200 else {})
+        except (ssl.SSLError, ConnectionError):
+            # Caddy выпускает сертификат tls internal асинхронно после старта.
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.2)
+        finally:
+            conn.close()
+
+
+@needs_real_caddy
+def test_forwarded_headers_spoofed_by_client_do_not_pass_chain(tmp_path: Path) -> None:
+    """Раунд 2 (trusted_proxies на Caddy ПК, MINOR-6 A6): клиент из интернета подделывает
+    X-Forwarded-Proto/For/Host. Caddy VPS им не доверяет и ставит свои значения; Caddy ПК доверяет
+    только им (адрес туннеля — loopback). API видит https, настоящий адрес клиента и Host VPS;
+    поддельных значений нет нигде в цепочке заголовков. ТЗ §9.1 п.3."""
+    assert CADDY, "FEELINGS_TEST_CADDY не задан, а caddy обязателен"
+    client = "127.0.0.5"  # «адрес клиента в интернете»; VPS и ПК — 127.0.0.1
+    with _chain(tmp_path) as (_http_p, https_p, _pc_p):
+        status, got = _https_get(https_p, _SPOOF, client)
+        assert status == 200
+        assert got["x-forwarded-proto"] == "https"
+        xff = [a.strip() for a in got["x-forwarded-for"].split(",")]
+        assert xff[0] == client, xff
+        assert not {"10.66.0.1", "192.0.2.66"} & set(xff), xff
+        assert set(xff) <= {client, "127.0.0.1"}, xff
+        assert got["x-forwarded-host"] == _TEST_IP
+        assert "evil.example" not in json.dumps(got)
+        # Без подделки — то же самое (контроль: подделка ничего не меняет).
+        status2, plain = _https_get(https_p, {}, client)
+        assert status2 == 200
+        assert plain["x-forwarded-proto"] == got["x-forwarded-proto"]
+        assert plain["x-forwarded-for"] == got["x-forwarded-for"]
+
+
+@needs_real_caddy
+def test_plain_http_on_vps_with_spoofed_proto_is_redirected_not_proxied(tmp_path: Path) -> None:
+    """HTTP на VPS с поддельным ``X-Forwarded-Proto: https`` до API не доходит: Caddy VPS
+    отвечает переадресацией на https (ТЗ §9.1 п.3 — передача только по HTTPS)."""
+    assert CADDY, "FEELINGS_TEST_CADDY не задан, а caddy обязателен"
+    with _chain(tmp_path) as (http_p, https_p, _pc_p):
+        _https_get(https_p, {}, "127.0.0.1")  # дождаться сертификата и готовности цепочки
+        conn = http.client.HTTPConnection("127.0.0.1", http_p, timeout=10)
+        conn.request(
+            "GET",
+            "/api/v1/echo",
+            headers={"Host": _TEST_IP, "X-Forwarded-Proto": "https", "X-Forwarded-For": "10.0.0.9"},
+        )
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        assert resp.status in (301, 302, 307, 308), resp.status
+        assert resp.getheader("Location", "").startswith(f"https://{_TEST_IP}")
+        assert b"x-forwarded" not in body.lower()
