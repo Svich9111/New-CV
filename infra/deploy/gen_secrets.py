@@ -2,15 +2,17 @@
 
 Запуск (из корня репозитория, python3 ≥ 3.10, без зависимостей):
 
-    python3 -I infra/deploy/gen_secrets.py [--dir КАТАЛОГ] [--admin-token]
+    python3 -I infra/deploy/gen_secrets.py [--dir КАТАЛОГ] [--example ШАБЛОН] [--admin-token]
 
 ``--dir`` — куда писать .env, admin-token.txt и secrets/ (по умолчанию — рядом со скриптом;
 для локальной проверки комплекта — временный каталог, compose запускается с ``--env-file``).
+``--example`` — шаблон нового .env (по умолчанию .env.prod.example; запуск на ПК оператора
+через туннель — infra/tunnel/pc/.env.pc.example, docs/LOCAL.md).
 ``--admin-token`` — включить админ-API базы знаний (АР-39): создать токен администратора. Без
 флага ``FEELINGS_ADMIN_TOKEN_SHA256`` остаётся пустым — админ-API закрыт (как обещает шаблон);
 включить позже — повторный запуск с флагом (ревью 0.8, MINOR-10).
 
-- нет .env — создаётся из .env.prod.example с правами 600;
+- нет .env — создаётся из шаблона (.env.prod.example или ``--example``) с правами 600;
 - генерируются только ПУСТЫЕ значения; заданные не меняются (повторный запуск безопасен,
   ротация — вручную по docs/ADMIN.md);
 - пароль суперпользователя БД — в secrets/postgres_superuser_password (600), не в .env;
@@ -80,6 +82,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Заполняет пустые секреты стенда")
     parser.add_argument("--dir", type=Path, default=HERE)
     parser.add_argument(
+        "--example",
+        type=Path,
+        default=EXAMPLE,
+        help="шаблон для нового .env (по умолчанию .env.prod.example)",
+    )
+    parser.add_argument(
         "--admin-token",
         action="store_true",
         help="создать токен администратора и открыть админ-API базы знаний",
@@ -98,8 +106,8 @@ def main() -> int:
             f"создан {superuser_file.relative_to(base)} (пароль суперпользователя БД)"
         )
     if not env.exists():
-        _write_private(env, EXAMPLE.read_text(encoding="utf-8"))
-        print(f"создан {env.name} из {EXAMPLE.name}")
+        _write_private(env, args.example.read_text(encoding="utf-8"))
+        print(f"создан {env.name} из {args.example.name}")
     if env.stat().st_mode & 0o077:
         os.chmod(env, 0o600)
         print(f"права {env.name} исправлены на 600")

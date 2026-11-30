@@ -1,0 +1,10 @@
+# /home/feelings-tunnel/.ssh/authorized_keys на VPS (владелец feelings-tunnel, права 600).
+# ОДНА строка: ограничения, затем публичный ключ туннеля с ПК (New-TunnelKey.ps1 печатает её
+# целиком). Ключ ниже — заглушка формата, не настоящий.
+#   restrict        — запрет всего: консоль/pty, проброс агента и X11, пробросы портов, ~/.ssh/rc;
+#   port-forwarding — вернуть только пробросы портов,
+#   permitlisten    — а из обратных (-R) — только 127.0.0.1:18080 (OpenSSH ≥ 7.8);
+#   command         — никакой команды (клиент туннеля подключается с -N).
+# Прямые пробросы (-L, «direct-tcpip») ограничивает sshd_config-feelings-tunnel.conf
+# (AllowTcpForwarding remote, PermitOpen none): `port-forwarding` их бы разрешил.
+restrict,port-forwarding,permitlisten="127.0.0.1:18080",command="/bin/false" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLE feelings-tunnel

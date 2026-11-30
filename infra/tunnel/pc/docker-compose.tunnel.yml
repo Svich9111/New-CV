@@ -1,0 +1,65 @@
+# Тестовый запуск на ПК оператора (Windows 11 + Docker Desktop/WSL2) с выходом в сеть через
+# обратный SSH-туннель на VPS (docs/LOCAL.md). НЕ отдельный комплект, а дополнение к комплекту
+# тестового стенда: всё, что не переопределено здесь, — из infra/deploy/docker-compose.prod.yml
+# (образы, точка входа env-guard, read_only, cap_drop, внутренняя сеть data без выхода наружу,
+# роли БД, миграции под feelings_owner, health checks, порядок запуска).
+#
+#   dc = docker compose --env-file infra/tunnel/pc/.env -f infra/deploy/docker-compose.prod.yml -f infra/tunnel/pc/docker-compose.tunnel.yml
+#
+# Пути ниже — относительно infra/deploy/ (каталог ПЕРВОГО compose-файла: так compose разрешает
+# относительные пути во всех файлах). Команды запуска — Start-Local.ps1 / Stop-Local.ps1.
+#
+# Отличия от стенда:
+#   - caddy: без TLS и без портов 80/443 — тот же образ и тот же Caddyfile, но по HTTP на :8080
+#     (caddy-http.sh меняет только адрес сайта и убирает строку tls); TLS завершается на VPS.
+#     Для проверки с самого ПК порт опубликован только на 127.0.0.1:8080 — из локальной сети и
+#     интернета он недоступен;
+#   - tunnel: исходящее SSH-подключение к VPS и обратный порт на VPS 127.0.0.1:${TUNNEL_REMOTE_PORT};
+#     входящих портов у ПК нет совсем.
+# Своё имя проекта: тома (pgdata, caddy_data) не пересекаются со стендом, если он на той же машине.
+name: feelings-pc
+
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+    entrypoint: ["/bin/sh", "/opt/feelings/caddy-http.sh"]
+    command:
+      - /etc/caddy/Caddyfile
+      - /tmp/Caddyfile.http
+      - caddy
+      - run
+      - --config
+      - /tmp/Caddyfile.http
+      - --adapter
+      - caddyfile
+    volumes:
+      - ../tunnel/pc/caddy-http.sh:/opt/feelings/caddy-http.sh:ro
+
+  tunnel:
+    image: feelings-tunnel:${FEELINGS_IMAGE_TAG:?задайте FEELINGS_IMAGE_TAG}
+    build:
+      context: ../tunnel/pc
+      dockerfile: tunnel.Dockerfile
+    # Docker Desktop с автозапуском при входе в Windows поднимает туннель сам.
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+    environment:
+      VPS_HOST: ${VPS_HOST:?задайте VPS_HOST (IPv4 VPS)}
+      VPS_SSH_PORT: ${VPS_SSH_PORT:-22}
+      TUNNEL_USER: ${TUNNEL_USER:-feelings-tunnel}
+      TUNNEL_REMOTE_PORT: ${TUNNEL_REMOTE_PORT:-18080}
+      TUNNEL_TARGET: caddy:8080
+    volumes:
+      # Ключ туннеля и known_hosts VPS — каталог вне репозитория, только чтение.
+      - ${TUNNEL_KEY_DIR:?задайте TUNNEL_KEY_DIR (каталог ключа туннеля вне репозитория)}:/run/tunnel:ro
+    # edge — сеть Caddy с выходом наружу; к БД и Redis (сеть data) туннель доступа не имеет.
+    networks: [edge]
+    depends_on:
+      caddy: { condition: service_healthy }

@@ -7,6 +7,7 @@
 | `db/roles.sql` | Роли входа воркера, администратора и API с паролями из окружения (Б-69, Б-75, АР-10); запускается после `alembic upgrade head` |
 | `backend.Dockerfile` (+ `.dockerignore`) | Образ сервера: API, воркеры, миграции (локально и на стенде) |
 | `deploy/` | Тестовый стенд (0.8): `docker-compose.prod.yml`, `Caddyfile`, `caddy.Dockerfile`, `bootstrap.sh`, `backup.sh`, `restore-check.sh`, `.env.prod.example`, `gen_secrets.py` — инструкция `docs/DEPLOY.md` |
+| `tunnel/` | Тестовый запуск на ПК оператора (Windows 11, Docker Desktop) с выходом в сеть через обратный SSH-туннель на VPS: `pc/` — дополнение к `deploy/docker-compose.prod.yml` (Caddy по HTTP на 127.0.0.1:8080, контейнер туннеля), шаблон `.env`, скрипты PowerShell; `vps/` — справочные Caddyfile, строка authorized_keys, блок sshd, вариант с nginx. Инструкция — `docs/LOCAL.md`, задание агенту VPS — `docs/VPS_TUNNEL_SETUP.md`; автотест — `backend/tests/test_local_tunnel.py` |
 | `initdb/` | Первичная инициализация локального кластера (БД `feelings_test`) |
 
 Инструкция администратора — `docs/ADMIN.md`, выкладка стенда — `docs/DEPLOY.md`. Продуктив — задача 4.7.

@@ -1,0 +1,15 @@
+# Вариант, когда порты 80 и 443 на VPS уже заняты nginx (docs/LOCAL.md §10). Справочно, на
+# живом VPS не проверялось. Caddy тогда:
+#   - принимает HTTPS на 8443 (Telegram разрешает вебхуки на 443, 80, 88 и 8443; Mini App — любой
+#     https-адрес): CADDY_HTTPS_PORT=8443, на ПК FEELINGS_DOMAIN=203.0.113.10:8443;
+#   - слушает HTTP на 8081 (CADDY_HTTP_PORT=8081, в файрволе НЕ открывать): туда nginx передаёт
+#     только проверку Let's Encrypt http-01, которая всегда приходит на порт 80.
+# tls-alpn-01 в этом варианте невозможен (443 занят nginx) — остаётся только http-01.
+#
+# Блок location — в server{} nginx, который отвечает на порт 80 для этого IP (обычно
+# default_server). Затем: sudo nginx -t && sudo systemctl reload nginx; в файрволе открыть 8443/tcp.
+
+location ^~ /.well-known/acme-challenge/ {
+    proxy_pass http://127.0.0.1:8081;
+    proxy_set_header Host $host;
+}

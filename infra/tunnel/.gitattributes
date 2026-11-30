@@ -1,0 +1,6 @@
+# Набор запускается и с Windows (Git for Windows по умолчанию превращает LF в CRLF): скрипты для
+# контейнеров (sh) и файлы конфигурации должны оставаться с LF, иначе `sh` и sshd их не прочтут.
+* text=auto eol=lf
+# Скрипты PowerShell — с CRLF (родной формат Windows; файлы сохранены в UTF-8 с BOM, чтобы
+# Windows PowerShell 5.1 верно прочёл русский текст).
+*.ps1 text eol=crlf

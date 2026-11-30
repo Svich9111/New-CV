@@ -75,9 +75,46 @@ sudo sshd -T | grep -Ei '^(allowtcpforwarding|gatewayports|allowusers|allowgroup
 - `gatewayports` должен быть `no`: туннель тогда слушает только 127.0.0.1.
 - Если задан `AllowUsers` или `AllowGroups`, добавь в него `feelings-tunnel` (в файле
   `/etc/ssh/sshd_config` или в `sshd_config.d/`).
-- После изменений: `sudo sshd -t && sudo systemctl reload ssh` (на некоторых системах служба
-  называется `sshd`).
-- Другие параметры sshd не меняй.
+
+Допиши **в самый конец** `/etc/ssh/sshd_config` блок для пользователя туннеля. Именно в конец
+основного файла, не в `sshd_config.d/`: блок `Match` во включаемом файле может захватить общие
+параметры, которые идут после него.
+
+```
+Match User feelings-tunnel
+	AllowTcpForwarding remote
+	PermitOpen none
+	PermitListen 127.0.0.1:18080
+	GatewayPorts no
+	PermitTTY no
+	X11Forwarding no
+	AllowAgentForwarding no
+	AllowStreamLocalForwarding no
+	PermitTunnel no
+	PasswordAuthentication no
+	ClientAliveInterval 15
+	ClientAliveCountMax 3
+	ForceCommand /bin/false
+```
+
+Зачем этот блок:
+- `AllowTcpForwarding remote` и `PermitOpen none` запрещают прямые пробросы (`-L`). Ограничение
+  `port-forwarding` в authorized_keys их бы разрешило. Без блока утёкший ключ позволил бы ходить к
+  локальным сервисам VPS или использовать VPS как прокси.
+- `ClientAliveInterval` и `ClientAliveCountMax`: при обрыве связи с ПК (сон, смена сети) sshd
+  замечает его примерно за 45 секунд и освобождает порт 18080. Без этого старое подключение держит
+  порт часами, и новый туннель получает `remote port forwarding failed`.
+
+Проверка и применение:
+
+```bash
+sudo sshd -t
+sudo sshd -T -C user=feelings-tunnel,host=pc,addr=192.0.2.1 | grep -Ei '^(allowtcpforwarding|permitopen|permitlisten|gatewayports|clientaliveinterval|forcecommand) '
+sudo sshd -T -C user=root,host=pc,addr=192.0.2.1 | grep -Ei '^allowtcpforwarding '   # у остальных — как было
+sudo systemctl reload ssh    # на некоторых системах служба называется sshd
+```
+
+Другие параметры sshd не меняй.
 
 ## Шаг 4. Caddy
 
@@ -96,26 +133,53 @@ caddy version   # нужна 2.10 или новее
 центр сертификации Let's Encrypt (staging): так ошибки настройки не упрутся в лимиты боевого.
 
 ```caddyfile
+{
+	# Журнал без адресов запросов и заголовков: в них токены приглашений и секрет вебхука
+	# (502 при выключенном ПК пишется в журнал ошибок).
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			fields {
+				request>uri delete
+				request>headers delete
+				request>remote_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>client_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+			}
+		}
+	}
+	default_sni <IP>
+}
+
 <IP> {
+	# Для IP нужен явный issuer acme: иначе Caddy считает IP внутренним и выдаёт свой
+	# недоверенный сертификат.
 	tls {
 		issuer acme {
-			ca https://acme-staging-v02.api.letsencrypt.org/directory
+			dir https://acme-staging-v02.api.letsencrypt.org/directory
 			profile shortlived
 		}
 	}
 
-	encode zstd gzip
-
-	header {
-		Strict-Transport-Security "max-age=31536000"
-		X-Content-Type-Options "nosniff"
-		Referrer-Policy "no-referrer"
-		-Server
+	request_body {
+		max_size 22MiB
 	}
+	header -Server
 
-	reverse_proxy 127.0.0.1:18080
+	# Ответ агента идёт потоком (SSE), поэтому без буферизации.
+	reverse_proxy 127.0.0.1:18080 {
+		flush_interval -1
+	}
 }
 ```
+
+Заголовки безопасности и сжатие ставит Caddy на ПК, здесь их не добавляй.
 
 Затем:
 
@@ -127,8 +191,9 @@ journalctl -u caddy -n 80 --no-pager | grep -Ei 'certificate|obtain|error'
 ```
 
 - В журнале должно быть сообщение о выпущенном сертификате staging для IP.
-- Если staging выпустил сертификат, удали строку `ca https://acme-staging-…`, выполни
-  `validate` и `reload` и убедись, что выпущен **боевой** сертификат.
+- Если staging выпустил сертификат, замени строку `dir https://acme-staging-…` на
+  `dir https://acme-v02.api.letsencrypt.org/directory`, выполни `validate` и `reload` и убедись,
+  что выпущен **боевой** сертификат.
 - Ответ **502** по адресу `https://<IP>/` — это нормально, пока ПК не подключил туннель.
 - Если Caddy пишет, что IP-идентификаторы не поддерживаются, пришли владельцу версию Caddy и
   текст ошибки.
@@ -186,6 +251,10 @@ sudo userdel -r feelings-tunnel                          # пользовате�
 
 ## Переход на домен позже
 
-В `Caddyfile` замени `<IP>` на домен и убери блок `tls { … }` целиком: для домена Caddy сам
-выпустит обычный сертификат. Затем выполни `validate` и `reload`. Туннель и пользователь
-остаются как есть.
+В `Caddyfile` замени `<IP>` на домен (в адресе сайта и в `default_sni`). Блок `tls` можно
+оставить как есть или убрать: для домена Caddy и сам выпустит обычный сертификат. Затем выполни
+`validate` и `reload`. Туннель и пользователь остаются как есть.
+
+Справочные шаблоны с переменными — в `infra/tunnel/vps/` (`Caddyfile`,
+`sshd_config-feelings-tunnel.conf`, `authorized_keys.example`, вариант для занятых 80/443 —
+`nginx-acme.conf.example`).

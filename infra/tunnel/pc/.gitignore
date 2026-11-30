@@ -1,0 +1,5 @@
+# Рабочие файлы запуска на ПК (docs/LOCAL.md): секреты и копии в Git не попадают.
+.env
+secrets/
+admin-token.txt
+backups/
