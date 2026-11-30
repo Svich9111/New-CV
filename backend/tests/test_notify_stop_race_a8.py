@@ -43,12 +43,6 @@ async def _all_released(engine: AsyncEngine, mids: list[uuid.UUID]) -> bool:
     return True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="A8-FLAKY-1: захват, начатый до остановки, перехватывает только что снятые аренды; "
-    "первая отправка после остановки не проверяет stop (notify.py run_forever/_send)",
-)
 async def test_claim_in_flight_at_stop_does_not_send_released_notifications(
     sessionmaker: SM,
     engine: AsyncEngine,

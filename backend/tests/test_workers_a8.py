@@ -657,7 +657,17 @@ async def test_stop_releases_every_unsent_lease(
     await w.api.aclose()
     for mid in mids:
         held, left_s, attempts = await _lease(engine, mid)
-        assert not held and attempts == 0 and (left_s is None or left_s <= 1.0), mid
+        row = await _msg(engine, mid)
+        assert row is not None and row["notify_done_at"] is None, (
+            "отправлено после остановки",
+            mid,
+        )
+        assert not held and attempts == 0 and (left_s is None or left_s <= 1.0), (
+            mid,
+            held,
+            left_s,
+            attempts,
+        )
     chats = {await chat_of(engine, anna.user_id), await chat_of(engine, igor.user_id)}
     assert {r["chat_id"] for r in tg.requests} <= chats, "захвачены чужие уведомления"
     # Остановка не начала повторов: только первые отправки (все 502), ничего не отправлено.
