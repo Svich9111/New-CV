@@ -223,7 +223,15 @@ journalctl -u caddy -n 80 --no-pager | grep -Ei 'certificate|obtain|error'
 - В журнале должно быть сообщение о выпущенном сертификате staging для IP.
 - Если staging выпустил сертификат, замени строку `dir https://acme-staging-…` на
   `dir https://acme-v02.api.letsencrypt.org/directory`, выполни `validate` и `reload` и убедись,
-  что выпущен **боевой** сертификат.
+  что выпущен **боевой** сертификат: в `openssl s_client … | openssl x509 -noout -issuer` нет
+  слова `STAGING`.
+- Если после `reload` Caddy продолжает отдавать staging-сертификат: Caddy берёт из хранилища
+  любой ещё действующий сертификат на этот адрес, от какого бы центра он ни был. Удали из
+  хранилища только каталог staging (`sudo find /var/lib/caddy -type d -name
+  'acme-staging-v02.api.letsencrypt.org-directory'` — проверить путь, затем `sudo rm -rf` его) и
+  выполни `sudo systemctl restart caddy`; либо задай боевому выпуску отдельное хранилище
+  (`storage file_system /var/lib/caddy/production-storage` в общем блоке, каталог `caddy:caddy`,
+  права 700) и перезапусти Caddy. Так проверено на живом VPS с Caddy 2.11.
 - Ответ **502** по адресу `https://<IP>/` — это нормально, пока ПК не подключил туннель.
 - Если Caddy пишет, что IP-идентификаторы не поддерживаются, пришли владельцу версию Caddy и
   текст ошибки.
