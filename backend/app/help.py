@@ -122,7 +122,7 @@ def parse_help_contacts(raw: str) -> HelpContacts:
             value = item.get(key)
             if not isinstance(value, str) or _is_blank(value):
                 raise ConfigError(f"help_contacts.json: пустое поле {key}")
-            entry[key] = value
+            entry[key] = value.strip() if key == "phone" else value
         if "round_the_clock" in item:
             if not isinstance(item["round_the_clock"], bool):
                 raise ConfigError("help_contacts.json: round_the_clock — не логическое")

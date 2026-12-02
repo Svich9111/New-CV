@@ -75,7 +75,9 @@ def test_list_without_112_refused(verified: bool, contacts: list[dict[str, Any]]
 def test_list_with_112_anywhere_accepted(verified: bool) -> None:
     for contacts in ([C112], [OTHER, C112], [OTHER, {**C112, "phone": " 112 "}]):
         parsed = parse_help_contacts(_raw(verified_by_operator=verified, contacts=contacts))
-        assert [c["phone"] for c in parsed.contacts] == [c["phone"] for c in contacts]
+        assert [c["phone"] for c in parsed.contacts] == [
+            c["phone"].strip() for c in contacts
+        ]  # A6 r2 MINOR-A: номер обрезается
         assert any(c["phone"].strip() == EMERGENCY_PHONE for c in parsed.contacts)
 
 
