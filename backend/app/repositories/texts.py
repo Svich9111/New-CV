@@ -328,6 +328,25 @@ class NoActiveCouple(Exception):
     (A8-0022-3), пока шла модель (0022)."""
 
 
+class AuthorGone(Exception):
+    """Автор черновика удалил аккаунт (или помечен удалённым), пока шла модель: черновик не
+    записан и не изменён (Б-106, Б-107). Для API — 401, как у прочих путей «владельца нет»."""
+
+
+_LOCK_AUTHOR = "SELECT 1 FROM users WHERE id = :u AND deleted_at IS NULL FOR KEY SHARE"
+
+
+async def _lock_author(s: AsyncSession, user_id: uuid.UUID) -> None:
+    """Первая блокировка записи черновика (Б-106): строка автора ``FOR KEY SHARE`` — порядок
+    АР-13/АР-38 «пользователь → агент → черновик», как у ``app_send_draft`` и записи памяти
+    (``memory_work.lock_agent_in``). Удаление аккаунта берёт строку ``FOR UPDATE`` первой: начатое
+    раньше — мы ждём его фиксации и видим, что строки нет (``AuthorGone``, вместо 23503 внешнего
+    ключа агента или пустого ``UPDATE``); начатое позже — ждёт нашу транзакцию с её начала, а не
+    посередине (встречного ожидания нет: удаление до строки пользователя ничего не держит)."""
+    if (await s.execute(text(_LOCK_AUTHOR), {"u": user_id})).first() is None:
+        raise AuthorGone
+
+
 async def create_draft(
     sm: async_sessionmaker[AsyncSession],
     keys: Keyring,
@@ -343,9 +362,12 @@ async def create_draft(
     (0022). Без пары (``require_couple``, по умолчанию — раунд 2, ревью MINOR-A) или не в паре
     ``expected_couple`` (в которой собран контекст, A8-0022-3) строка не сохраняется
     (``NoActiveCouple``, откат). ``require_couple=False`` — только для подготовки данных в
-    тестах: такой черновик (NULL) не отдаётся и не отправляется ни в какой паре."""
+    тестах: такой черновик (NULL) не отдаётся и не отправляется ни в какой паре.
+    ``AuthorGone`` — автор удалил аккаунт (в том числе удаление ещё не зафиксировано к записи —
+    ждём его, Б-106); строка не сохраняется."""
     row_id = uuid.uuid4()
     async with user_scope(sm, user_id) as s:
+        await _lock_author(s, user_id)
         couple = (
             await s.execute(
                 text(
@@ -438,8 +460,11 @@ async def replace_draft_text(
 ) -> int | None:
     """«Другой вариант» (ФТ-07): новая версия черновика только в статусе ``draft`` и только если
     версия всё ещё ``expected_version`` (автор не правил его, пока шла модель) и черновик —
-    текущей активной пары (0022, A8-0022-1). None — иначе."""
+    текущей активной пары (0022, A8-0022-1). None — иначе. ``AuthorGone`` — автор удалил
+    аккаунт, пока шла модель (Б-107: тот же исход, что у создания, — 401, а не «нельзя
+    изменить»); блокировки — автор, затем черновик (``_lock_author``)."""
     async with user_scope(sm, user_id) as s:
+        await _lock_author(s, user_id)
         res = await s.execute(
             text(
                 "UPDATE message_drafts md SET text_enc = :t, version = version + 1, "  # noqa: S608 — константы, ввода нет

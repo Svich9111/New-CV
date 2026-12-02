@@ -17,6 +17,10 @@
   версия — только в статусе ``draft``, при неизменной версии (автор не правил, пока шла модель) и
   только у черновика текущей активной пары (0022, A8-0022-1: прежней — ``not_found``).
 
+Автор удалил аккаунт (до модели, во время неё или удаление ещё не зафиксировано к записи) — в
+обеих функциях ``owner_gone`` (401; Б-106, Б-107): запись черновика первой берёт строку автора
+``FOR KEY SHARE`` и ждёт незавершённое удаление.
+
 Ошибки модели — подклассы ``LLMError`` (у каждой ``user_message``; отказ на резерв не уходит —
 АР-20), черновик при этом не пишется, разговор цел. Прочие отказы — ``DraftError(code)``.
 Тексты в журналы не пишутся."""
@@ -243,10 +247,15 @@ async def generate_draft(
         )
     except texts.NoActiveCouple:
         raise DraftError("couple_not_active") from None
+    except texts.AuthorGone:
+        # Б-106: удаление аккаунта автором завершено или ещё идёт к записи черновика — запись
+        # ждёт его и черновик не пишет (без 23503/500): 401, как до модели.
+        raise DraftError("owner_gone") from None
     except DBAPIError as exc:
         # A8-0022-4: агент — свой (``own_agent_id`` выше), поэтому отказ ``drafts_insert`` (42501)
-        # значит одно — владелец удалил аккаунт, пока шла модель: 401, как до модели. Прочее — как
-        # есть.
+        # значит одно — владелец удалил аккаунт, пока шла модель: 401, как до модели (после
+        # Б-106 сюда не доходит — строку автора проверяет ``create_draft``; перехват оставлен
+        # как страховка). Прочее — как есть.
         if sqlstate(exc) == "42501":
             raise DraftError("owner_gone") from None
         raise
@@ -281,9 +290,14 @@ async def regenerate_draft(
     result = await _generate(
         models, built, previous=current.text, wish=wish, prompt_set=prompt_set, log=log
     )
-    version = await texts.replace_draft_text(
-        sm, keys, user_id, draft_id, result.text, expected_version=current.version
-    )
+    try:
+        version = await texts.replace_draft_text(
+            sm, keys, user_id, draft_id, result.text, expected_version=current.version
+        )
+    except texts.AuthorGone:
+        # Б-107 (Н-2): автор удалил аккаунт, пока шла модель, — тот же код, что у создания
+        # (``owner_gone`` → 401), а не ``not_editable``.
+        raise DraftError("owner_gone") from None
     if version is None:
         raise DraftError("not_editable")
     return _result(result, draft_id, version, current.reply_to_id, log)

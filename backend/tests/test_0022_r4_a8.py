@@ -371,6 +371,6 @@ async def test_regenerate_when_author_deletes_account_while_model_runs(
         ).one_or_none()  # fmt: skip
     assert row is None or row.version == 1
     assert await partner_messages(env) == before
-    # наблюдение р.4: сейчас 409 ``not_editable`` (удаление закрыло черновик), а не 401, как у
-    # ``POST /drafts`` (A8-0022-4); оба кода — в контракте ``regenerate``
-    assert resp.status_code == 409, resp.text
+    # наблюдение р.4 Н-2 закрыто (Б-107, A1): единый код «автор удалил аккаунт» — 401
+    # ``unauthorized``, как у ``POST /drafts`` (A8-0022-4); прежде здесь было 409 ``not_editable``
+    _error(resp, 401, "unauthorized")

@@ -13,7 +13,9 @@
 её не отменяет, остановка сервиса её дожидается.
 
 Сопоставление ошибок (АР-40): `DraftError` — `no_turns`/`bad_reply_target`/`quote`→`draft_quote`/
-`same`→`same_variant` — 422, `not_found` — 404, `not_editable` — 409, `owner_gone` — 401;
+`same`→`same_variant` — 422, `not_found` — 404, `not_editable` — 409, `owner_gone` — 401
+(автор удалил аккаунт — и при создании, и при «другом варианте», в том числе пока шла модель;
+Б-106, Б-107);
 `LLMRefusal` — 503 `llm_refusal`, прочие `LLMError` — 503 `llm_unavailable` (`message` —
 `LLMError.user_message`); нет активной пары — 409 `couple_not_active` (создание — до вызова
 модели и при записи черновика, если пара распалась, пока шла модель; отправка — FA003). Все
