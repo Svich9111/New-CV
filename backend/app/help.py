@@ -8,11 +8,18 @@
 
 До проверки оператором в файле только номер 112 и пометка ``verified_by_operator: false``
 (АР-33); запуск в продуктив без проверенного списка запрещён — ``check_help_contacts_config``
-не даёт стартовать сервису с ``FEELINGS_ENV`` вне dev/test/local."""
+не даёт стартовать сервису с ``FEELINGS_ENV`` вне dev/test/local.
+
+Временное отступление АР-60 (тестовый запуск на ПК, АР-59): при ``FEELINGS_ENV=staging`` и
+явном ``FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK=true`` непроверенный список допускается, с
+предупреждением в журнале при старте. Флаг при любом другом ``FEELINGS_ENV`` — отказ старта.
+Отдаваемый клиенту список (``GET /help/contacts``, событие ``crisis``) от флага не зависит.
+Снять до продуктива — Б-109."""
 
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,6 +28,10 @@ from app.config import ConfigError, Settings
 
 HELP_CONTACTS_PATH = Path(__file__).resolve().parent / "help_contacts.json"
 NON_PRODUCTION_ENVS = frozenset({"dev", "test", "local"})
+# АР-60: единственное окружение, где действует флаг отступления (точное совпадение).
+UNVERIFIED_ACK_ENV = "staging"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -62,6 +73,27 @@ def help_contacts() -> list[dict[str, Any]]:
 
 
 def check_help_contacts_config(settings: Settings, contacts: HelpContacts = HELP_CONTACTS) -> None:
-    """АР-33: в продуктив — только с проверенным оператором списком."""
-    if settings.env not in NON_PRODUCTION_ENVS and not contacts.verified_by_operator:
+    """АР-33: в продуктив — только с проверенным оператором списком.
+
+    АР-60 (временно, Б-109): ``help_contacts_unverified_ack`` допускает непроверенный список
+    только при ``env == "staging"``; при любом другом ``env`` (``production``, ``prod``, опечатки,
+    и dev/test/local тоже) включённый флаг — ``ConfigError``. Журнал — без текстов и контактов."""
+    if settings.help_contacts_unverified_ack and settings.env != UNVERIFIED_ACK_ENV:
+        raise ConfigError(
+            "FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK is allowed only with FEELINGS_ENV=staging "
+            "(АР-60, temporary test run); remove it from the environment"
+        )
+    if settings.env in NON_PRODUCTION_ENVS or contacts.verified_by_operator:
+        if settings.help_contacts_unverified_ack:
+            logger.warning(
+                "FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK is set but app/help_contacts.json is "
+                "verified by the operator: the flag is not needed, remove it (АР-60, Б-109)"
+            )
+        return
+    if not settings.help_contacts_unverified_ack:
         raise ConfigError("app/help_contacts.json is not verified by the operator (АР-33)")
+    logger.warning(
+        "app/help_contacts.json is NOT verified by the operator; start allowed in staging by "
+        "FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK (АР-60, temporary). Users get only the unverified "
+        "list; verify the contacts and remove the flag before production (Б-109)"
+    )

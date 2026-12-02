@@ -181,8 +181,15 @@ def test_pc_tunnel_service_hardened(pc_compose: dict[str, Any]) -> None:
 def test_pc_compose_only_caddy_and_tunnel_changed(pc_compose: dict[str, Any]) -> None:
     """Дополнение не ослабляет комплект стенда: остальные сервисы (env-guard, read_only, сеть
     data) приходят из docker-compose.prod.yml без изменений."""
-    assert set(pc_compose["services"]) == {"caddy", "tunnel"}
+    assert set(pc_compose["services"]) == {"caddy", "tunnel", "api"}
     assert set(pc_compose) == {"name", "services"}
+    # api — только одна переменная временного отступления АР-60 (Б-109), больше ничего: точка
+    # входа, read_only, сети и прочие переменные — из комплекта стенда.
+    assert pc_compose["services"]["api"] == {
+        "environment": {
+            "FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK": "${FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK:-false}"
+        }
+    }
 
 
 # ------------------------------------------------------------------ docker compose config (CLI)
@@ -1066,7 +1073,8 @@ def test_local_md_first_start_uses_migrate() -> None:
     assert "АР-59" in local
     decisions = (ROOT / "docs" / "DECISIONS.md").read_text(encoding="utf-8")
     row = next(ln for ln in decisions.splitlines() if ln.startswith("| 2026-11-30 | АР-59 |"))
-    assert "Ждёт решения оператора" in row and "-Migrate" in row and "152-ФЗ" in row
+    # АР-59 подтверждён оператором 2026-12-02 (A0): запись о решении, толкование -Migrate и 152-ФЗ.
+    assert "Решение оператора (2026-12-02)" in row and "-Migrate" in row and "152-ФЗ" in row
 
 
 def test_start_local_checks_compose_version_and_protects_secrets() -> None:

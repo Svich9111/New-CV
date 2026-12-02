@@ -9,7 +9,8 @@
      записи Windows (icacls).
   2. Проверяет: Docker Compose 2.24.4 или новее; заполнены переменные, которые вписывает оператор;
      есть ключ туннеля и known_hosts; контакты помощи проверены оператором (АР-33, иначе API не
-     стартует).
+     стартует) — или, временно, включён FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK (АР-60: тогда
+     вместо отказа заметное предупреждение с напоминанием Б-109).
   3. Собирает образы, поднимает PostgreSQL и Redis.
   4. Схема базы. По умолчанию миграции НЕ выполняются (CLAUDE.md, RoadMap §4, DECISIONS АР-4 и
      АР-59): скрипт сверяет ревизию базы с кодом и, если база отстаёт или пуста, останавливается.
@@ -80,10 +81,30 @@ foreach ($f in @('id_ed25519', 'known_hosts')) {
     }
 }
 $contacts = Get-Content -Raw -Encoding UTF8 $HelpContacts | ConvertFrom-Json
-if (-not $contacts.verified_by_operator) {
-    Write-Bad 'backend\app\help_contacts.json не проверен оператором (verified_by_operator: false).'
-    Write-Bad 'При FEELINGS_ENV=staging API с ним не стартует (АР-33): внесите и проверьте линии помощи — docs/LOCAL.md, шаг 0.'
+# АР-60 (временно, Б-109): флаг отступления — только при FEELINGS_ENV=staging; те же истинные
+# значения, что принимает сервер (pydantic: 1/on/t/true/y/yes без учёта регистра).
+$unverifiedAck = "$($cfg['FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK'])" -match '^(?i:1|on|t|true|y|yes)$'
+if ($unverifiedAck -and $cfg['FEELINGS_ENV'] -cne 'staging') {
+    Write-Bad 'FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK допустим только при FEELINGS_ENV=staging (АР-60): иначе API не стартует.'
     exit 2
+}
+if (-not $contacts.verified_by_operator) {
+    if (-not $unverifiedAck) {
+        Write-Bad 'backend\app\help_contacts.json не проверен оператором (verified_by_operator: false).'
+        Write-Bad 'При FEELINGS_ENV=staging API с ним не стартует (АР-33): внесите и проверьте линии помощи — docs/LOCAL.md, шаг 0.'
+        Write-Bad 'Временное отступление для тестового запуска — FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK=true в .env (АР-60).'
+        exit 2
+    }
+    Write-Host ''
+    Write-Host '  ##########################################################################' -ForegroundColor Yellow
+    Write-Host '  ВНИМАНИЕ: контакты помощи НЕ проверены оператором (help_contacts.json, только 112).' -ForegroundColor Yellow
+    Write-Host '  Запуск разрешён временно: FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK=true (АР-60).' -ForegroundColor Yellow
+    Write-Host '  Б-109: до продуктива и до тестирования с людьми вне круга оператора внесите и' -ForegroundColor Yellow
+    Write-Host '  проверьте контакты (docs/LOCAL.md, шаг 0), затем удалите флаг из .env.' -ForegroundColor Yellow
+    Write-Host '  ##########################################################################' -ForegroundColor Yellow
+    Write-Host ''
+} elseif ($unverifiedAck) {
+    Write-Host '  Контакты помощи проверены — флаг FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK больше не нужен: удалите его из .env (АР-60, Б-109).' -ForegroundColor Yellow
 }
 
 if (-not $NoBuild) {
