@@ -5,6 +5,8 @@
 # vector) → pg_restore. Затем проверки, временная база удаляется; рабочая база feelings не
 # затрагивается.
 #   infra/deploy/restore-check.sh [файл.dump]   — по умолчанию самая свежая копия
+#                                                 (и зашифрованная .dump.age — с ключом
+#                                                 FEELINGS_BACKUP_AGE_IDENTITY)
 #   infra/deploy/restore-check.sh --db feelings — только проверки уже восстановленной базы
 #                                                 (после восстановления по DEPLOY §10), без
 #                                                 восстановления и удаления
@@ -20,7 +22,8 @@
 #   - функции vector не исполняет PUBLIC и роли приложения (АР-35); объекты приложения — во
 #     владении feelings_owner; feelings_api может стать только feelings_app.
 # Печатает только имена таблиц и числа строк — без содержимого.
-# Переменные: FEELINGS_BACKUP_DIR, FEELINGS_DEPLOY_ENV_FILE (как в backup.sh).
+# Переменные: FEELINGS_BACKUP_DIR, FEELINGS_DEPLOY_ENV_FILE (как в backup.sh),
+# FEELINGS_BACKUP_AGE_IDENTITY (закрытый ключ age — только для копий .dump.age).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -142,11 +145,29 @@ fi
 
 dump="${1:-}"
 if [[ -z "${dump}" ]]; then
-    dump="$(find "${BACKUP_DIR}" -maxdepth 1 -type f -name 'feelings-*.dump' | sort | tail -n 1)"
+    dump="$(find "${BACKUP_DIR}" -maxdepth 1 -type f \( -name 'feelings-*.dump' -o -name 'feelings-*.dump.age' \) \
+        | sort | tail -n 1)"
 fi
 if [[ -z "${dump}" || ! -f "${dump}" ]]; then
     echo "нет копии для проверки (${BACKUP_DIR})" >&2
     exit 1
+fi
+# Зашифрованная копия (backup.sh с FEELINGS_BACKUP_AGE_RECIPIENTS): расшифровывается потоком
+# прямо в pg_restore, открытый дамп на диск не пишется. Закрытый ключ — файл
+# FEELINGS_BACKUP_AGE_IDENTITY; на сервер его приносят только на время проверки и удаляют
+# (docs/DEPLOY.md §10).
+read_dump() { cat -- "${dump}"; }
+if [[ "${dump}" == *.age ]]; then
+    identity="${FEELINGS_BACKUP_AGE_IDENTITY:-}"
+    if [[ -z "${identity}" || ! -f "${identity}" ]]; then
+        echo "копия зашифрована (${dump}): задайте FEELINGS_BACKUP_AGE_IDENTITY — файл закрытого ключа age" >&2
+        exit 64
+    fi
+    if ! command -v age >/dev/null 2>&1; then
+        echo "нет программы age (apt install age)" >&2
+        exit 69
+    fi
+    read_dump() { age -d -i "${identity}" -- "${dump}"; }
 fi
 
 db="feelings_restore_check_$(date -u +%Y%m%d%H%M%S)_$$"
@@ -158,6 +179,6 @@ psql_pg -d postgres -c "CREATE DATABASE ${db}"
 # Как при восстановлении: владелец, права уровня базы, vector — до pg_restore. Пароль владельца
 # не меняется (keep_owner_password); настройки роли во временной базе удаляются вместе с ней.
 psql_pg -d "${db}" -v keep_owner_password=1 -f - < "${INIT_OWNER_SQL}"
-"${COMPOSE[@]}" exec -T postgres pg_restore -U postgres -d "${db}" --exit-on-error < "${dump}"
+read_dump | "${COMPOSE[@]}" exec -T postgres pg_restore -U postgres -d "${db}" --exit-on-error
 check_db "${db}"
 echo "восстановление проверено; временная база удаляется"

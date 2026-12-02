@@ -1,4 +1,5 @@
-.PHONY: install lint test db-up db-down dev-up dev-down db-roles backend-lint backend-test frontend-lint frontend-test
+.PHONY: install lint test db-up db-down dev-up dev-down db-roles backend-lint backend-test frontend-lint frontend-test \
+	audit audit-python audit-npm audit-secrets
 
 install:
 	cd backend && uv sync --locked
@@ -38,3 +39,28 @@ dev-down:
 # Миграции и роли входа в локальной БД без запуска воркеров (повторный запуск — смена паролей).
 db-roles:
 	$(COMPOSE_DEV) run --rm --build db-roles
+
+# Проверка зависимостей и секретов (ревью 5.3, MINOR-9; CI — job supply-chain). Нужна сеть: базы
+# уязвимостей PyPI/OSV, реестр npm, прокси модулей Go. В `make test` не входит.
+# Версии инструментов закреплены; pip-audit проверяет ровно uv.lock (с хешами, без установки).
+PIP_AUDIT_VERSION = 2.10.1
+GITLEAKS_VERSION = v8.30.1
+AUDIT_TMP ?= $(or $(RUNNER_TEMP),/tmp)
+
+audit: audit-python audit-npm audit-secrets
+
+audit-python:
+	cd backend && uv export --locked --no-dev --no-emit-project --format requirements-txt \
+		> $(AUDIT_TMP)/feelings-requirements.txt
+	uvx --from pip-audit==$(PIP_AUDIT_VERSION) pip-audit --disable-pip --require-hashes \
+		--progress-spinner off -r $(AUDIT_TMP)/feelings-requirements.txt
+
+# Только зависимости, попадающие в сборку Mini App (dev-инструменты — справочно в CI).
+audit-npm:
+	cd frontend && npm audit --omit=dev
+
+# Вся история Git; ложные срабатывания на выдуманных ключах тестов — .gitleaksignore (отпечатки).
+# go install берёт модуль через proxy.golang.org и сверяет с базой контрольных сумм sum.golang.org.
+audit-secrets:
+	GOBIN=$(AUDIT_TMP)/feelings-bin go install github.com/zricethezav/gitleaks/v8@$(GITLEAKS_VERSION)
+	$(AUDIT_TMP)/feelings-bin/gitleaks git --no-banner --redact --exit-code 1 .

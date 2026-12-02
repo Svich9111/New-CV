@@ -39,6 +39,10 @@ x-hardening: &hardening
 # разрешают опрос бота (он удаляет вебхук) и ослабляют проверки. Значение compose проверить не
 # умеет, поэтому проверяет точка входа: иначе контейнер завершается с кодом 64 до запуска
 # процесса, а `dc up -d` сообщает о сбое (caddy ждёт healthy api). Команда сервиса — в "$@".
+# Модель (задача 5.0-stub): у сервисов с OPENROUTER_API_KEY в окружении (api и воркеры модели)
+# пустой ключ — тоже код 64, если не включена модель-заглушка FEELINGS_LLM_PROVIDER=stub;
+# заглушка при production — код 64 (сервер отклоняет её и сам: app.config.check_llm_config).
+# У сервисов без этой переменной (worker-notify, migrate) проверка ключа не действует.
 x-backend: &backend
   <<: *hardening
   image: feelings-backend:${FEELINGS_IMAGE_TAG:?задайте FEELINGS_IMAGE_TAG}
@@ -48,7 +52,14 @@ x-backend: &backend
   entrypoint:
     - /bin/sh
     - -c
-    - 'case "$$FEELINGS_ENV" in staging|production) exec "$$@" ;; esac; echo "FEELINGS_ENV=$$FEELINGS_ENV: на стенде допустимы только staging и production (docs/DEPLOY.md §12)" >&2; exit 64'
+    - >-
+      case "$$FEELINGS_ENV" in staging|production) ;;
+      *) echo "FEELINGS_ENV=$$FEELINGS_ENV: на стенде допустимы только staging и production (docs/DEPLOY.md §12)" >&2; exit 64 ;; esac;
+      case "$${FEELINGS_LLM_PROVIDER-}" in
+      stub) if [ "$$FEELINGS_ENV" = production ]; then echo "FEELINGS_LLM_PROVIDER=stub (модель-заглушка) запрещён при FEELINGS_ENV=production (задача 5.0-stub)" >&2; exit 64; fi ;;
+      ""|openrouter) if [ "$${OPENROUTER_API_KEY+set}" = set ] && [ -z "$$OPENROUTER_API_KEY" ]; then echo "OPENROUTER_API_KEY пуст: задайте ключ OpenRouter (или FEELINGS_LLM_PROVIDER=stub — не в production, docs/LOCAL.md)" >&2; exit 64; fi ;;
+      *) echo "FEELINGS_LLM_PROVIDER: допустимы только openrouter и stub" >&2; exit 64 ;; esac;
+      exec "$$@"
     - env-guard
   read_only: true
   tmpfs: ["/tmp"]
@@ -113,6 +124,9 @@ services:
       # Почта для Let's Encrypt; `internal` — собственный центр Caddy (только локальная проверка).
       FEELINGS_TLS: ${FEELINGS_TLS:?задайте FEELINGS_TLS (почта для Let's Encrypt)}
       FEELINGS_PROXY_MAX_BODY: ${FEELINGS_PROXY_MAX_BODY:-2MiB}
+      # Адреса, с которых открыты админ-API и admin.html (ревью 5.3, MINOR-2; docs/ADMIN.md §7):
+      # пусто — закрыто для всех.
+      FEELINGS_ADMIN_ALLOW_IPS: ${FEELINGS_ADMIN_ALLOW_IPS:-}
     cap_drop: ["ALL"]
     cap_add: ["NET_BIND_SERVICE"]
     volumes:
@@ -146,7 +160,8 @@ services:
       FEELINGS_ENV: ${FEELINGS_ENV:?задайте FEELINGS_ENV}
       FEELINGS_DATABASE_URL: *api-db
       FEELINGS_ADMIN_DATABASE_URL: *admin-db
-      FEELINGS_REDIS_URL: redis://redis:6379/0
+      # Пароль Redis (ревью 5.3, Н-11) — из .env (gen_secrets.py), только A-Z a-z 0-9 _ -.
+      FEELINGS_REDIS_URL: redis://:${FEELINGS_REDIS_PASSWORD:?задайте FEELINGS_REDIS_PASSWORD}@redis:6379/0
       FEELINGS_TELEGRAM_BOT_TOKEN: ${FEELINGS_TELEGRAM_BOT_TOKEN:?задайте FEELINGS_TELEGRAM_BOT_TOKEN}
       FEELINGS_SESSION_SECRET: ${FEELINGS_SESSION_SECRET:?задайте FEELINGS_SESSION_SECRET}
       FEELINGS_BOT_USERNAME: ${FEELINGS_BOT_USERNAME:?задайте FEELINGS_BOT_USERNAME}
@@ -156,8 +171,12 @@ services:
       FEELINGS_ENCRYPTION_KEY_ID: ${FEELINGS_ENCRYPTION_KEY_ID:?задайте FEELINGS_ENCRYPTION_KEY_ID}
       FEELINGS_LLM_WRITER_MODEL: ${FEELINGS_LLM_WRITER_MODEL:-anthropic/claude-sonnet-5.5}
       FEELINGS_LLM_CLASSIFIER_MODEL: ${FEELINGS_LLM_CLASSIFIER_MODEL:-anthropic/claude-haiku-5.5}
-      # Обязателен: без него воркер памяти не стартует, ответы агента — ошибка (DEPLOY §0).
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?задайте OPENROUTER_API_KEY}
+      # Модель (5.0-stub): openrouter (по умолчанию) или stub — заглушка без сети, не production.
+      FEELINGS_LLM_PROVIDER: ${FEELINGS_LLM_PROVIDER:-openrouter}
+      # Подтверждение заглушки при staging (5.0-stub): без него сервер со stub не стартует.
+      FEELINGS_LLM_STUB_ACK: ${FEELINGS_LLM_STUB_ACK:-false}
+      # Обязателен при openrouter: пустой — точка входа не запускает процесс (код 64, DEPLOY §0).
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FEELINGS_ADMIN_TOKEN_SHA256: ${FEELINGS_ADMIN_TOKEN_SHA256:-}
       FEELINGS_CHAT_DAILY_LIMIT: ${FEELINGS_CHAT_DAILY_LIMIT:-100}
       FEELINGS_MAX_REQUEST_BODY_BYTES: ${FEELINGS_MAX_REQUEST_BODY_BYTES:-1048576}
@@ -191,7 +210,10 @@ services:
       FEELINGS_MEMORY_FINGERPRINT_KEYS_OLD: ${FEELINGS_MEMORY_FINGERPRINT_KEYS_OLD:-}
       FEELINGS_LLM_WRITER_MODEL: ${FEELINGS_LLM_WRITER_MODEL:-anthropic/claude-sonnet-5.5}
       FEELINGS_LLM_CLASSIFIER_MODEL: ${FEELINGS_LLM_CLASSIFIER_MODEL:-anthropic/claude-haiku-5.5}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?задайте OPENROUTER_API_KEY}
+      FEELINGS_LLM_PROVIDER: ${FEELINGS_LLM_PROVIDER:-openrouter}
+      # Подтверждение заглушки при staging (5.0-stub): без него сервер со stub не стартует.
+      FEELINGS_LLM_STUB_ACK: ${FEELINGS_LLM_STUB_ACK:-false}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     healthcheck: *worker-health
     networks: [data, egress]
     depends_on:
@@ -207,7 +229,10 @@ services:
       FEELINGS_WORKER_DATABASE_URL: *worker-db
       FEELINGS_LLM_WRITER_MODEL: ${FEELINGS_LLM_WRITER_MODEL:-anthropic/claude-sonnet-5.5}
       FEELINGS_LLM_CLASSIFIER_MODEL: ${FEELINGS_LLM_CLASSIFIER_MODEL:-anthropic/claude-haiku-5.5}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?задайте OPENROUTER_API_KEY}
+      FEELINGS_LLM_PROVIDER: ${FEELINGS_LLM_PROVIDER:-openrouter}
+      # Подтверждение заглушки при staging (5.0-stub): без него сервер со stub не стартует.
+      FEELINGS_LLM_STUB_ACK: ${FEELINGS_LLM_STUB_ACK:-false}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     healthcheck: *worker-health
     networks: [data, egress]
     depends_on:
@@ -225,7 +250,10 @@ services:
       FEELINGS_ENCRYPTION_KEY_ID: ${FEELINGS_ENCRYPTION_KEY_ID}
       FEELINGS_LLM_WRITER_MODEL: ${FEELINGS_LLM_WRITER_MODEL:-anthropic/claude-sonnet-5.5}
       FEELINGS_LLM_CLASSIFIER_MODEL: ${FEELINGS_LLM_CLASSIFIER_MODEL:-anthropic/claude-haiku-5.5}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:?задайте OPENROUTER_API_KEY}
+      FEELINGS_LLM_PROVIDER: ${FEELINGS_LLM_PROVIDER:-openrouter}
+      # Подтверждение заглушки при staging (5.0-stub): без него сервер со stub не стартует.
+      FEELINGS_LLM_STUB_ACK: ${FEELINGS_LLM_STUB_ACK:-false}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       # Набор промптов конвейера (АР-26, АР-45): v0 — только staging; без значения не стартует.
       FEELINGS_PIPELINE_PROMPT_SET: ${FEELINGS_PIPELINE_PROMPT_SET:?задайте FEELINGS_PIPELINE_PROMPT_SET (АР-45)}
     # Б-88: SIGTERM → начатые сообщения дорабатываются до записи исхода. Каждое ограничено тайм-аутом
@@ -258,7 +286,7 @@ services:
       postgres: { condition: service_healthy }
 
   postgres:
-    image: pgvector/pgvector:0.8.0-pg16
+    image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
     security_opt: ["no-new-privileges:true"]
     logging: *logging
     restart: unless-stopped
@@ -279,14 +307,30 @@ services:
     networks: [data]
 
   redis:
-    image: redis:7.4-alpine
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     security_opt: ["no-new-privileges:true"]
     logging: *logging
     restart: unless-stopped
-    # Только счётчики лимитов: без записи на диск.
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # Только счётчики лимитов: без записи на диск. Вход по паролю (ревью 5.3, Н-11): requirepass
+    # пишется в файл настроек на tmpfs (600, владелец redis), а не в аргументы процесса — их видит
+    # `ps` на сервере. Затем штатная точка входа образа: она понижает права до пользователя redis.
+    # REDIS_PASSWORD из окружения процесса убирается; проверке живости он доступен (docker exec
+    # берёт окружение из настроек контейнера).
+    environment:
+      REDIS_PASSWORD: ${FEELINGS_REDIS_PASSWORD:?задайте FEELINGS_REDIS_PASSWORD}
+    tmpfs: ["/tmp"]
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        [ -n "$${REDIS_PASSWORD-}" ] || { echo "REDIS_PASSWORD пуст (FEELINGS_REDIS_PASSWORD, gen_secrets.py)" >&2; exit 64; };
+        umask 077;
+        printf 'requirepass %s\n' "$$REDIS_PASSWORD" > /tmp/redis.conf;
+        chown redis /tmp/redis.conf;
+        unset REDIS_PASSWORD;
+        exec /usr/local/bin/docker-entrypoint.sh redis-server /tmp/redis.conf --save '' --appendonly no
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -296,7 +340,7 @@ services:
   # Однократно, суперпользователем: владелец схемы feelings_owner и расширение vector
   # (infra/db/init-owner.sql). Повторный запуск безопасен (смена пароля владельца).
   db-init:
-    image: pgvector/pgvector:0.8.0-pg16
+    image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
     profiles: ["ops"]
     security_opt: ["no-new-privileges:true"]
     logging: *logging
@@ -333,7 +377,7 @@ services:
   # Роли входа (infra/db/roles.sql) — после миграций, под feelings_owner (CREATEROLE и ADMIN на
   # созданные им групповые роли); повторный запуск = смена паролей.
   db-roles:
-    image: pgvector/pgvector:0.8.0-pg16
+    image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
     profiles: ["ops"]
     security_opt: ["no-new-privileges:true"]
     logging: *logging

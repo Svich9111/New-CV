@@ -623,7 +623,9 @@ def test_pc_template_has_no_secret_values_by_generator_list() -> None:
     values = _env_values(PC_EXAMPLE)
     src = GEN.read_text(encoding="utf-8")
     generated = re.findall(r'^\s+"(FEELINGS_[A-Z_]+)": _', src, re.M)
-    assert len(generated) == 8
+    # 9: + FEELINGS_REDIS_PASSWORD (ревью 5.3, Н-11). Список в шаблоне проверяется ниже поимённо.
+    assert len(generated) == 9
+    assert "FEELINGS_REDIS_PASSWORD" in generated
     for var in (*generated, "FEELINGS_TELEGRAM_BOT_TOKEN", "OPENROUTER_API_KEY",
                 "FEELINGS_ADMIN_TOKEN_SHA256", "FEELINGS_MEMORY_FINGERPRINT_KEYS_OLD"):  # fmt: skip
         assert values.get(var) == "", var

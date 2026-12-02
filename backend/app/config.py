@@ -1,5 +1,6 @@
 """Настройки приложения. Все секреты — только из переменных окружения (CLAUDE.md)."""
 
+import logging
 import os
 import re
 from collections.abc import Mapping
@@ -110,6 +111,15 @@ class Settings(BaseSettings):
     # Модели OpenRouter по ролям (гипотеза АР-19); ключ — OPENROUTER_API_KEY (не FEELINGS_).
     llm_writer_model: str = "anthropic/claude-sonnet-5.5"
     llm_classifier_model: str = "anthropic/claude-haiku-5.5"
+    # Поставщик модели (задача 5.0-stub): ``openrouter`` — настоящий (по умолчанию); ``stub`` —
+    # детерминированная заглушка без сети и без ключа (app.ai.stub_mode; ответы помечены «[тест]»)
+    # для сквозных тестов, нагрузки и показа на ПК. ``stub`` допустим только при FEELINGS_ENV
+    # из LLM_STUB_ENVS; в production и при опечатке — отказ старта (check_llm_config).
+    llm_provider: str = "openrouter"
+    # Явное подтверждение заглушки при staging (как флаг АР-60): на стенде/ПК заглушка подменяет и
+    # классификатор безопасности — только для проверки интерфейса на себе, не для людей.
+    # Без флага stub при staging — отказ старта; флаг вне dev/test/local/staging — отказ старта.
+    llm_stub_ack: bool = False
     # Админ-API базы знаний (задача 2.6; АР-39). Только SHA-256 (hex) действующих токенов
     # администратора, через запятую — для ротации; пусто — админ-API закрыт (всегда 401).
     admin_token_sha256: str = ""
@@ -274,6 +284,50 @@ def check_admin_config(settings: Settings) -> None:
     """Токены администратора заданы — нужно и подключение администратора (Б-75)."""
     if admin_token_hashes(settings) and not settings.admin_database_url:
         raise ConfigError("FEELINGS_ADMIN_DATABASE_URL is empty while admin tokens are set")
+
+
+logger = logging.getLogger(__name__)
+
+LLM_OPENROUTER = "openrouter"
+LLM_STUB = "stub"
+LLM_PROVIDERS = (LLM_OPENROUTER, LLM_STUB)
+# Окружения, где допустима модель-заглушка (точное совпадение; production и опечатки — нет).
+LLM_STUB_ENVS = frozenset({"dev", "test", "local", "staging"})
+# Окружение, где заглушке нужно явное подтверждение FEELINGS_LLM_STUB_ACK (стенд, ПК оператора).
+LLM_STUB_ACK_ENV = "staging"
+
+
+def check_llm_config(settings: Settings) -> None:
+    """Задача 5.0-stub: переключатель поставщика модели. Неизвестное значение — отказ старта;
+    ``stub`` — только в dev/test/local/staging: в production (и при любом другом ``env``) заглушка
+    вместо модели — отказ старта, чтобы тестовые ответы не дошли до людей незамеченными. При
+    staging (стенд, ПК оператора) — только с явным ``FEELINGS_LLM_STUB_ACK=true`` (как флаг АР-60):
+    заглушка подменяет и классификатор безопасности (правила по словам). Флаг вне
+    dev/test/local/staging — отказ старта (в production не действует никогда)."""
+    if settings.llm_provider not in LLM_PROVIDERS:
+        raise ConfigError("FEELINGS_LLM_PROVIDER must be openrouter or stub")
+    if settings.llm_stub_ack and settings.env not in LLM_STUB_ENVS:
+        raise ConfigError(
+            "FEELINGS_LLM_STUB_ACK is not allowed with this FEELINGS_ENV (production never runs "
+            "the stub model, task 5.0-stub); remove it from the environment"
+        )
+    if settings.llm_provider != LLM_STUB:
+        if settings.llm_stub_ack:
+            logger.warning(
+                "FEELINGS_LLM_STUB_ACK is set, FEELINGS_LLM_PROVIDER is not stub: remove the flag"
+            )
+        return
+    if settings.env not in LLM_STUB_ENVS:
+        raise ConfigError(
+            "FEELINGS_LLM_PROVIDER=stub is allowed only with FEELINGS_ENV dev, test, local or "
+            "staging (test answers, task 5.0-stub); remove it from the environment"
+        )
+    if settings.env == LLM_STUB_ACK_ENV and not settings.llm_stub_ack:
+        raise ConfigError(
+            "FEELINGS_LLM_PROVIDER=stub with FEELINGS_ENV=staging requires "
+            "FEELINGS_LLM_STUB_ACK=true: the stub replaces the model and the safety classifier "
+            "(keyword rules) — interface check by the operator only, not for people (docs/LOCAL.md)"
+        )
 
 
 @lru_cache

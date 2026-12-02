@@ -501,7 +501,7 @@ class PipelineWorker:
 
 
 async def _main() -> None:  # pragma: no cover — запуск процесса (нужны роль входа и ключи)
-    from app.config import get_settings
+    from app.config import check_llm_config, get_settings
     from app.workers.signals import stop_on_signals
 
     heartbeat = Heartbeat.from_env()
@@ -509,6 +509,7 @@ async def _main() -> None:  # pragma: no cover — запуск процесса
     settings = get_settings()
     if not settings.worker_database_url:
         raise ConfigError("FEELINGS_WORKER_DATABASE_URL не задан (роль входа воркера, Б-69)")
+    check_llm_config(settings)  # заглушка модели — не в production (5.0-stub)
     prompt_set = resolve_prompt_set(settings.pipeline_prompt_set, settings.env)
     # SIGTERM/SIGINT (docker stop, выкладка) — штатная остановка: новые сообщения не
     # захватываются, начатые дорабатываются (``run_forever``); второй сигнал — сразу.
@@ -528,9 +529,7 @@ async def _run(  # pragma: no cover — запуск процесса
     keys = load_keyring(settings)  # Б-42: ключи шифрования воркера — из окружения
     # Каталог цен OpenRouter недоступен при старте — повтор в процессе, а не выход (Б-90).
     models = await startup_retry(
-        lambda: ai_models.openrouter_models_async(
-            settings.llm_writer_model, settings.llm_classifier_model
-        ),
+        lambda: ai_models.configured_models(settings),
         name="pipeline worker",
         what="models",
         heartbeat=heartbeat,

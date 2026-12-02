@@ -40,7 +40,7 @@ x-worker-health-fast: &worker-health-fast
 
 services:
   postgres:
-    image: pgvector/pgvector:0.8.0-pg16
+    image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -54,7 +54,7 @@ services:
       interval: 5s
       retries: 10
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     ports: ["127.0.0.1:6379:6379"]
 
   # Схема БД под владельцем (локальная БД разработчика — АР-4). Создаёт и групповые роли feelings_*.
@@ -72,7 +72,7 @@ services:
   # роли feelings_* создаёт миграция 0001. Повторный запуск безопасен (пароли обновляются).
   db-roles:
     profiles: ["workers"]
-    image: pgvector/pgvector:0.8.0-pg16
+    image: pgvector/pgvector:0.8.0-pg16@sha256:a132765ec351c65111b5b675928a3a0515a466a40f97277329db8b8209ad8bc9
     restart: "no"
     entrypoint: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/db/roles.sql"]
     environment:

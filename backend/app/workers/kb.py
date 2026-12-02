@@ -178,7 +178,7 @@ class KbWorker:
 
 async def _main() -> None:  # pragma: no cover — запуск процесса (нужна роль входа воркера)
     from app.ai import models as ai_models
-    from app.config import ConfigError, get_settings
+    from app.config import ConfigError, check_llm_config, get_settings
     from app.db import make_engine, make_sessionmaker
     from app.workers.signals import stop_on_signals
 
@@ -187,12 +187,11 @@ async def _main() -> None:  # pragma: no cover — запуск процесса
     settings = get_settings()
     if not settings.worker_database_url:
         raise ConfigError("FEELINGS_WORKER_DATABASE_URL не задан (роль входа воркера, Б-69)")
+    check_llm_config(settings)  # заглушка модели — не в production (5.0-stub)
 
     async def load_models() -> AgentModels | None:
         try:
-            return await ai_models.openrouter_models_async(
-                settings.llm_writer_model, settings.llm_classifier_model
-            )
+            return await ai_models.configured_models(settings)
         except LLMConfigError:  # без ключа — метки пустые, индексация идёт
             logger.warning("kb worker: no model key, indexing without tags")
             return None
@@ -211,7 +210,8 @@ async def _main() -> None:  # pragma: no cover — запуск процесса
             worker = KbWorker(
                 worker_sm=make_sessionmaker(make_engine(settings.worker_database_url)),
                 models=models,
-                embedder=None,  # модель эмбеддингов не выбрана (Б-66)
+                # Модель эмбеддингов не выбрана (Б-66); у заглушки — HashingEmbedder (5.0-stub).
+                embedder=ai_models.configured_embedder(settings),
                 heartbeat=heartbeat,
             )
             await worker.run_forever(stop=stop)

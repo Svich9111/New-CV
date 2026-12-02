@@ -82,6 +82,12 @@ GENERATED = (
     "FEELINGS_ENCRYPTION_KEYS",
     "FEELINGS_MEMORY_FINGERPRINT_KEY",
 )
+# Ключ модели (5.0-stub): обязателен, но проверяет его не compose (``:?``), а точка входа — пустой
+# ключ при FEELINGS_LLM_PROVIDER=openrouter (по умолчанию) — код 64; без ключа допустима только
+# модель-заглушка, и та — не в production (``test_entrypoint_llm_key_guard``).
+LLM_KEY = "OPENROUTER_API_KEY"
+COMPOSE_REQUIRED_SECRETS = tuple(v for v in SECRET_VARS if v != LLM_KEY)
+LLM_SERVICES = ("api", "worker-memory", "worker-kb", "worker-pipeline")
 MANUAL = {
     "FEELINGS_DOMAIN": "localhost",
     "FEELINGS_TLS": "internal",
@@ -145,11 +151,14 @@ def test_healthchecks_and_startup_order(compose: dict) -> None:
 def test_secrets_required_and_never_literal() -> None:
     """Карточка: секретов и заглушек в Git нет; обязательные без значения — отказ (``:?``)."""
     raw = COMPOSE_FILE.read_text(encoding="utf-8")
-    for var in SECRET_VARS:
+    for var in COMPOSE_REQUIRED_SECRETS:
         uses = re.findall(r"\$\{" + var + r"(:[?-][^}]*)?\}", raw)
         assert uses, var
         assert any(u.startswith(":?") for u in uses), var
         assert not any(u.startswith(":-") and u != ":-" for u in uses), var
+    # Ключ модели — без значения по умолчанию (только пусто), обязательность — точка входа.
+    uses = re.findall(r"\$\{" + LLM_KEY + r"(:[?-][^}]*)?\}", raw)
+    assert uses and set(uses) == {":-"}, uses
     # Нет литеральных паролей/токенов в значениях окружения.
     for m in re.finditer(r"^\s*(\w*(PASSWORD|SECRET|TOKEN|_KEY|KEYS))\s*:\s*(.+)$", raw, re.M):
         value = m.group(3).strip()
@@ -217,6 +226,79 @@ def test_entrypoint_env_guard(compose: dict, env: str, ok: bool) -> None:
     else:
         assert r.returncode == 64 and "STARTED" not in r.stdout
         assert "допустимы только staging и production" in r.stderr
+
+
+def _run_guard(compose: dict, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [*_guard(compose), "echo", "STARTED"],
+        env={"PATH": os.environ["PATH"], **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("env", "ok", "message"),
+    [
+        # Ключ задан — как раньше.
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "k", "FEELINGS_LLM_PROVIDER": "openrouter"}, True, ""),
+        ({"FEELINGS_ENV": "production", LLM_KEY: "k", "FEELINGS_LLM_PROVIDER": "openrouter"},
+         True, ""),
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "k"}, True, ""),
+        # Пустой ключ при настоящей модели — отказ (раньше — ``:?`` compose).
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "", "FEELINGS_LLM_PROVIDER": "openrouter"},
+         False, "OPENROUTER_API_KEY пуст"),
+        ({"FEELINGS_ENV": "production", LLM_KEY: "", "FEELINGS_LLM_PROVIDER": "openrouter"},
+         False, "OPENROUTER_API_KEY пуст"),
+        ({"FEELINGS_ENV": "staging", LLM_KEY: ""}, False, "OPENROUTER_API_KEY пуст"),
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "", "FEELINGS_LLM_PROVIDER": ""},
+         False, "OPENROUTER_API_KEY пуст"),
+        # Заглушка: без ключа — только staging; в production — отказ и с ключом.
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "", "FEELINGS_LLM_PROVIDER": "stub"}, True, ""),
+        ({"FEELINGS_ENV": "production", LLM_KEY: "", "FEELINGS_LLM_PROVIDER": "stub"},
+         False, "запрещён при FEELINGS_ENV=production"),
+        ({"FEELINGS_ENV": "production", LLM_KEY: "k", "FEELINGS_LLM_PROVIDER": "stub"},
+         False, "запрещён при FEELINGS_ENV=production"),
+        # Неизвестное значение (регистр, пробел, опечатка) — отказ.
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "k", "FEELINGS_LLM_PROVIDER": "Stub"},
+         False, "допустимы только openrouter и stub"),
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "k", "FEELINGS_LLM_PROVIDER": "stub "},
+         False, "допустимы только openrouter и stub"),
+        ({"FEELINGS_ENV": "staging", LLM_KEY: "k", "FEELINGS_LLM_PROVIDER": "anthropic"},
+         False, "допустимы только openrouter и stub"),
+        # Сервис без ключа в окружении (worker-notify, migrate) — проверка ключа не действует.
+        ({"FEELINGS_ENV": "production"}, True, ""),
+        # Проверка окружения — первой: dev с заглушкой не проходит.
+        ({"FEELINGS_ENV": "dev", LLM_KEY: "", "FEELINGS_LLM_PROVIDER": "stub"},
+         False, "допустимы только staging и production"),
+    ],
+)  # fmt: skip
+def test_entrypoint_llm_key_guard(
+    compose: dict, env: dict[str, str], ok: bool, message: str
+) -> None:
+    """5.0-stub: пустой ``OPENROUTER_API_KEY`` у сервиса модели — код 64 до запуска процесса, если
+    не включена заглушка; заглушка в production — код 64; неизвестный поставщик — код 64."""
+    r = _run_guard(compose, env)
+    if ok:
+        assert (r.returncode, r.stdout.strip()) == (0, "STARTED"), r.stderr
+    else:
+        assert r.returncode == 64 and "STARTED" not in r.stdout
+        assert message in r.stderr
+
+
+def test_llm_services_get_provider_and_key(compose: dict) -> None:
+    """5.0-stub: у сервисов модели — переключатель (по умолчанию openrouter) и ключ (пустой —
+    отказ точки входа); у worker-notify и миграций ключа нет."""
+    for name, svc in compose["services"].items():
+        env = svc.get("environment") or {}
+        if name in LLM_SERVICES:
+            assert env["FEELINGS_LLM_PROVIDER"] == "${FEELINGS_LLM_PROVIDER:-openrouter}", name
+            assert env[LLM_KEY] == "${OPENROUTER_API_KEY:-}", name
+            assert env["FEELINGS_LLM_STUB_ACK"] == "${FEELINGS_LLM_STUB_ACK:-false}", name
+        else:
+            for var in (LLM_KEY, "FEELINGS_LLM_PROVIDER", "FEELINGS_LLM_STUB_ACK"):
+                assert var not in env, (name, var)
 
 
 def test_all_backend_services_use_guarded_entrypoint(compose: dict) -> None:
@@ -330,8 +412,9 @@ def test_compose_refuses_without_each_required_variable(tmp_path: Path) -> None:
     _set_env(env, MANUAL | {"FEELINGS_SECRETS_DIR": str(tmp_path / "secrets")})
     ok = _compose_config(env)
     assert ok.returncode == 0, ok.stderr
-    required = (*SECRET_VARS, "FEELINGS_DOMAIN", "FEELINGS_TLS", "FEELINGS_BOT_USERNAME",
-                "FEELINGS_ENV", "FEELINGS_IMAGE_TAG", "FEELINGS_ENCRYPTION_KEY_ID")  # fmt: skip
+    required = (*COMPOSE_REQUIRED_SECRETS, "FEELINGS_DOMAIN", "FEELINGS_TLS",
+                "FEELINGS_BOT_USERNAME", "FEELINGS_ENV", "FEELINGS_IMAGE_TAG",
+                "FEELINGS_ENCRYPTION_KEY_ID")  # fmt: skip
     for var in required:
         broken = tmp_path / f"{var}.env"
         broken.write_text(env.read_text(encoding="utf-8"), encoding="utf-8")

@@ -269,7 +269,7 @@ class MemoryWorker:
 
 async def _main() -> None:  # pragma: no cover — запуск процесса (нужны роль входа и ключи)
     from app.ai import models as ai_models
-    from app.config import ConfigError, get_settings
+    from app.config import ConfigError, check_llm_config, get_settings
     from app.core.crypto import load_keyring
     from app.core.fingerprint import load_fingerprint_keys
     from app.workers.signals import stop_on_signals
@@ -279,15 +279,14 @@ async def _main() -> None:  # pragma: no cover — запуск процесса
     settings = get_settings()
     if not settings.worker_database_url:
         raise ConfigError("FEELINGS_WORKER_DATABASE_URL не задан (роль входа воркера, Б-69)")
+    check_llm_config(settings)  # заглушка модели — не в production (5.0-stub)
     keys = load_keyring(settings)
     fingerprints = load_fingerprint_keys(settings)
     stop = asyncio.Event()
     with stop_on_signals(stop, name="memory worker"):
         # Каталог цен OpenRouter недоступен при старте — повтор в процессе (Б-90).
         models = await startup_retry(
-            lambda: ai_models.openrouter_models_async(
-                settings.llm_writer_model, settings.llm_classifier_model
-            ),
+            lambda: ai_models.configured_models(settings),
             name="memory worker",
             what="models",
             heartbeat=heartbeat,
@@ -306,6 +305,7 @@ async def _loop(  # pragma: no cover — запуск процесса
     heartbeat: Heartbeat,
     stop: asyncio.Event,
 ) -> None:
+    from app.ai.models import configured_embedder
     from app.db import make_engine, make_sessionmaker
 
     sm = make_sessionmaker(make_engine(settings.worker_database_url))
@@ -315,7 +315,8 @@ async def _loop(  # pragma: no cover — запуск процесса
         keys=keys,
         fingerprints=fingerprints,
         models=models,
-        embedder=None,  # модель эмбеддингов не выбрана (Б-66): память по свежести
+        # Модель эмбеддингов не выбрана (Б-66): память по свежести; у заглушки — HashingEmbedder.
+        embedder=configured_embedder(settings),
         settings=WorkerSettings(
             session_gap=timedelta(minutes=settings.memory_session_gap_min),
             lease=timedelta(minutes=settings.memory_lease_min),

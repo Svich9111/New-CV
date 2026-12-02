@@ -51,8 +51,11 @@ alias dc='docker compose -f infra/deploy/docker-compose.prod.yml'
    API, воркеров и `migrate` при `FEELINGS_ENV`, отличном от `staging`/`production`, завершает
    контейнер с кодом 64 и сообщением `на стенде допустимы только staging и production`.
 2. **Тестовый бот** в @BotFather (не продуктивный): токен и имя.
-3. **Ключ OpenRouter для стенда.** Без него ответы агента приходят ошибкой, а воркер памяти не
-   стартует.
+3. **Ключ OpenRouter для стенда.** Без него (при `FEELINGS_LLM_PROVIDER=openrouter`, по
+   умолчанию) точка входа не запускает API и воркеры модели — код 64 и сообщение
+   `OPENROUTER_API_KEY пуст`. Модель-заглушка `FEELINGS_LLM_PROVIDER=stub` (задача 5.0-stub) на
+   стенде допустима только при `staging` вместе с `FEELINGS_LLM_STUB_ACK=true` и только для
+   проверки интерфейса на себе (`docs/LOCAL.md`, «Без ключа модели»); при `production` — код 64.
 
 ## 1. DNS и порты
 
@@ -128,13 +131,14 @@ nano infra/deploy/.env                       # заполнить значени
 | `FEELINGS_API_DB_PASSWORD` | Оператор | `secrets.token_urlsafe(32)` | `api` (роль `feelings_api`) |
 | `FEELINGS_WORKER_DB_PASSWORD` | Оператор | `secrets.token_urlsafe(32)` | воркеры (по ценности равен паролю API) |
 | `FEELINGS_ADMIN_DB_PASSWORD` | Оператор | `secrets.token_urlsafe(32)` | `api` (админ-API базы знаний) |
+| `FEELINGS_REDIS_PASSWORD` (ревью 5.3, Н-11) | Оператор | `secrets.token_urlsafe(32)`; в старый `.env` без этой строки `gen_secrets.py` дописывает её сам | `redis` (`requirepass` — в файле на tmpfs, не в аргументах процесса), `api` (в `FEELINGS_REDIS_URL`) |
 | `FEELINGS_TELEGRAM_BOT_TOKEN` | Оператор | @BotFather, вручную | `api` |
 | `FEELINGS_TELEGRAM_WEBHOOK_SECRET` | Оператор | `secrets.token_urlsafe(48)` | `api` (проверка вебхука), `app.bot.setup` |
 | `FEELINGS_SESSION_SECRET` | Оператор | `secrets.token_urlsafe(48)` | `api` |
 | `FEELINGS_ENCRYPTION_KEYS` (+ `_KEY_ID`) | Оператор, резервная копия отдельно от БД | `k1:` + base64url(32 байта) | `api`, `worker-memory` |
 | `FEELINGS_MEMORY_FINGERPRINT_KEY` (+ `_OLD`) | Оператор, не удалять никогда (АР-37) | base64url(32 байта) | `worker-memory` |
 | `FEELINGS_ADMIN_TOKEN_SHA256` (необязателен; пусто — админ-API закрыт) | Оператор, токен — у администратора | `gen_secrets.py --admin-token`: токен в `admin-token.txt` (передать и удалить), в `.env` только SHA-256 | `api` |
-| `OPENROUTER_API_KEY` (обязателен: без него compose не запускается) | Оператор | Кабинет OpenRouter, вручную | `api`, воркеры |
+| `OPENROUTER_API_KEY` (обязателен при `FEELINGS_LLM_PROVIDER=openrouter`: пустой — код 64 точки входа) | Оператор | Кабинет OpenRouter, вручную | `api`, воркеры |
 
 Команды генерации приведены в `.env.prod.example`. Вручную также задаются несекретные значения:
 
@@ -144,6 +148,15 @@ nano infra/deploy/.env                       # заполнить значени
 - `FEELINGS_IMAGE_TAG`.
 
 Копию `.env` и `secrets/` сохраните в хранилище секретов отдельно от сервера и от копий БД.
+
+Несекретная настройка доступа: `FEELINGS_ADMIN_ALLOW_IPS` — адреса, с которых открыты админ-API и
+`admin.html` (ревью 5.3, MINOR-2). Пусто (по умолчанию) — закрыто для всех, Caddy отвечает 404.
+Как открывать и закрывать — `docs/ADMIN.md` §7.
+
+**Переход со старого `.env` (до ревью 5.3):** `python3 -I infra/deploy/gen_secrets.py` допишет
+`FEELINGS_REDIS_PASSWORD`; затем `dc up -d` пересоздаст `redis` и `api` с паролем. Без этого шага
+compose откажет: «задайте FEELINGS_REDIS_PASSWORD». Смена пароля Redis — новое значение в `.env` и
+`dc up -d redis api`; данных в Redis нет, кроме счётчиков дневного лимита (сбросятся).
 
 ## 4. Установка (первый запуск)
 
@@ -306,6 +319,45 @@ NULL — такой черновик `app_send_draft` отвергает (FA003,
 сообщений нет), клиент показывает «Этот черновик уже нельзя изменить». Новый код отвечает 204 и на
 последовательный, и на одновременный повтор (A8-0022-5). Код выкладывать сразу за миграцией.
 
+### Обновление базовых образов и проверка зависимостей (ревью 5.3, MINOR-9)
+
+Внешние образы закреплены по дайджесту `тег@sha256:…` во всех файлах: `infra/deploy/docker-compose.prod.yml`,
+`infra/docker-compose.yml`, `infra/*.Dockerfile`, `infra/deploy/caddy.Dockerfile`,
+`infra/tunnel/pc/tunnel.Dockerfile`, `.github/workflows/ci.yml`. Тег оставлен для чтения; Docker
+берёт ровно указанный дайджест (индекс всех архитектур — подходит и серверу, и ПК). Тест
+`backend/tests/test_deploy_supply_chain.py` следит, чтобы образ без дайджеста не появился, а один
+образ везде был закреплён одинаково.
+
+Раз в месяц (и при сообщениях об уязвимостях базовых образов) — обновление:
+
+1. Получить текущий дайджест тега — на машине с Docker и сетью:
+
+   ```bash
+   docker buildx imagetools inspect redis:7.4-alpine | grep -m1 '^Digest:'
+   # без buildx: docker pull redis:7.4-alpine && docker inspect --format '{{index .RepoDigests 0}}' redis:7.4-alpine
+   ```
+
+   Нужен дайджест индекса (`Digest:` в первой строке вывода `imagetools`), а не одной архитектуры.
+2. Заменить `@sha256:…` этого образа во всех файлах из списка выше (поиск по `образ:тег@`).
+3. Прогнать CI (сборка, тесты, job `supply-chain`); на стенде — `dc build --pull` и обычное
+   обновление (§6) с копией до него.
+
+Проверка зависимостей и секретов — job `supply-chain` в CI на каждый push и PR, локально —
+`make audit` (нужна сеть):
+
+- `make audit-python` — `pip-audit` (версия закреплена в `Makefile`) по `backend/uv.lock`: пакеты
+  берутся из файла блокировки с хешами, ничего не устанавливается; только зависимости сервера
+  (`--no-dev`);
+- `make audit-npm` — `npm audit --omit=dev` по `frontend/package-lock.json` (то, что попадает в
+  сборку Mini App). dev-инструменты (vitest, eslint) проверяются в CI справочно и сборку не валят;
+- `make audit-secrets` — `gitleaks` (версия закреплена; ставится `go install` через
+  proxy.golang.org со сверкой контрольной суммы) по всей истории Git. Проверенные ложные
+  срабатывания на выдуманных значениях тестов — в `.gitleaksignore` (точные отпечатки, без
+  масок). Настоящий секрет в истории — отозвать и выпустить новый, а не вносить в исключения.
+
+Найдена уязвимость в зависимости — обновить пакет в `uv.lock`/`package-lock.json` (владелец
+кода — A2/A4), прогнать тесты, выложить по §6.
+
 ## 7. Откат
 
 - **Код, без изменений схемы.** В `.env` верните прежнюю метку `FEELINGS_IMAGE_TAG`, выполните
@@ -351,6 +403,7 @@ Redis хранит только дневные счётчики, на диск �
 
 ```bash
 infra/deploy/backup.sh                      # pg_dump -Fc → /opt/feelings/backups/feelings-ДАТА-ВРЕМЯ-НС.dump (600)
+                                            # (с FEELINGS_BACKUP_AGE_RECIPIENTS — .dump.age, см. ниже)
 infra/deploy/restore-check.sh               # свежая копия → временная база → проверки → удаление
 infra/deploy/restore-check.sh --db feelings # только проверки рабочей базы (после восстановления)
 ```
@@ -391,6 +444,32 @@ infra/deploy/restore-check.sh --db feelings # только проверки ра
   запуска. Если сервер был выключен, просроченное удаляется при следующем запуске;
 - печатает только имена файлов.
 
+**Шифрование копий (необязательно; ревью 5.3, Н-5).** Копия содержит имена, `telegram_id`,
+векторы памяти и метаданные в открытом виде (тексты — под ключами приложения). Чтобы копия без
+отдельного ключа была бесполезна, её можно шифровать целиком программой
+[age](https://age-encryption.org) открытым ключом; закрытый ключ на сервере **не хранится**.
+
+1. На машине оператора (не на сервере): `age-keygen -o feelings-backup.key` — закрытый ключ
+   (хранить в хранилище секретов, отдельно от `.env` и от копий); открытый ключ (`age1…`) — в
+   выводе команды или `age-keygen -y feelings-backup.key`.
+2. На сервере: `sudo apt install age`; файл получателей с открытым ключом (можно несколько строк —
+   например, ключ оператора и резервный):
+   `install -m 600 /dev/null /opt/feelings/backup-recipients.txt` и вписать строку `age1…`.
+3. В cron (§10) перед `backup.sh`: `FEELINGS_BACKUP_AGE_RECIPIENTS=/opt/feelings/backup-recipients.txt`.
+
+Тогда `backup.sh` снимает дамп, проверяет его (`pg_restore --list`), шифрует (`age -R`) в
+`feelings-….dump.age` (600) и удаляет открытый дамп; открытый файл лежит на диске только эти
+секунды (600, каталог 700). Срок хранения действует и на `.dump.age`. Отказ до снятия копии: файла
+получателей нет или он пуст (код 64), в нём закрытый ключ `AGE-SECRET-KEY-…` (64), нет программы
+`age` (69). Расшифровать: `age -d -i feelings-backup.key -o копия.dump копия.dump.age`.
+Потеря закрытого ключа = потеря всех зашифрованных копий: держите две копии ключа в разных местах.
+
+`restore-check.sh` читает и `.dump.age`: расшифровывает потоком прямо в `pg_restore` ключом из
+`FEELINGS_BACKUP_AGE_IDENTITY` (без него — код 64). Ключ приносится на сервер только на время
+проверки (`install -m 600`, затем `shred -u`), либо проверка делается на отдельной машине с
+расшифрованной копией. При шифровании строку `restore-check.sh` в cron убрать (без ключа она
+завершается кодом 64) и проверять раз в квартал вручную одним из этих способов.
+
 **`restore-check.sh`** восстанавливает копию тем же порядком, что и настоящее восстановление:
 пустая временная база `feelings_restore_check_<время>` → `infra/db/init-owner.sql` (с
 `keep_owner_password=1`: пароль владельца не меняется) → `pg_restore --exit-on-error`. Проверяет:
@@ -411,7 +490,12 @@ infra/deploy/restore-check.sh --db feelings # только проверки ра
   в отдельное хранилище в РФ — задача 4.7. До неё оператор может переносить копии вручную
   (`scp`), не дольше 30 дней.
 - Тексты в копии зашифрованы ключами приложения. Без ключей из `.env` копия бесполезна, а с ними
-  содержит личные данные: храните отдельно и с правами 600.
+  содержит личные данные: храните отдельно и с правами 600. Остальное (имена, `telegram_id`,
+  векторы памяти) — в открытом виде, если копии не шифруются целиком (age, выше).
+- Восстановление из `.dump.age` (оба сценария ниже): сначала
+  `age -d -i <ключ> -o /opt/feelings/backups/restore.dump <копия>.dump.age` (ключ — только на
+  время восстановления), затем `DUMP=/opt/feelings/backups/restore.dump`; после — удалить и ключ,
+  и расшифрованный файл.
 - Роли кластера и права уровня базы в `pg_dump` не входят. Их создаёт и задаёт `db-init`
   (`init-owner.sql`), поэтому он выполняется **до** `pg_restore` в обоих сценариях ниже.
 
@@ -476,7 +560,7 @@ curl -fsS https://стенд.домен/api/v1/health
    - `FEELINGS_TLS=internal` — собственный центр Caddy, без публичного ACME;
    - выдуманный токен бота формата Telegram — нужен только чтобы API прошёл проверку настроек;
    - `FEELINGS_ENV=staging` (другие значения compose не пропустит);
-   - выдуманный `OPENROUTER_API_KEY` (обязателен для compose; настоящий не нужен);
+   - выдуманный `OPENROUTER_API_KEY` (непустой нужен точке входа; настоящий не нужен);
    - `FEELINGS_SECRETS_DIR=$TMP/secrets`.
 3. Список контактов помощи в репозитории не проверен, поэтому API при `staging` не стартует
    (АР-33) — это проверяется первым. Для остальной проверки — только в `$TMP`, не в репозитории:

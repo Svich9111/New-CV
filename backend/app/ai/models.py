@@ -6,9 +6,14 @@ Haiku 5.5. Работа с моделью — только через слой `
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 
+from app.ai.embeddings import Embedder, HashingEmbedder
 from app.ai.llm import FallbackProvider, LLMProvider, OpenRouterProvider, fetch_price
+from app.config import LLM_STUB, Settings, check_llm_config
+
+logger = logging.getLogger(__name__)
 
 # Идентификаторы OpenRouter — как в сравнении моделей 0.4b (АР-22).
 OPENROUTER_SONNET = "anthropic/claude-sonnet-5.5"
@@ -75,3 +80,52 @@ def openrouter_models(
     """Синхронный вариант ``openrouter_models_async`` — для консоли и прогона набора (вне цикла
     событий; внутри запущенного цикла — ``RuntimeError``, нужен асинхронный вариант)."""
     return asyncio.run(openrouter_models_async(writer, classifier, with_fallback=with_fallback))
+
+
+# --------------------------------------------------------------------------- выбор поставщика
+
+
+def stub_models() -> AgentModels:
+    """Модель-заглушка (задача 5.0-stub, ``app.ai.stub_mode``): без сети и без ключа."""
+    from app.ai.stub_mode import stub_providers
+
+    writer, classifier = stub_providers()
+    return AgentModels.split(writer, classifier)
+
+
+def uses_stub(settings: Settings) -> bool:
+    """``FEELINGS_LLM_PROVIDER=stub`` — после проверки окружения (``ConfigError`` в production)."""
+    check_llm_config(settings)
+    return settings.llm_provider == LLM_STUB
+
+
+STUB_WARNING = (
+    "LLM provider is STUB (FEELINGS_LLM_PROVIDER=stub): answers are test placeholders marked "
+    "[тест], the safety classifier is keyword rules, not a model — interface check by the "
+    "operator only, NOT for people (task 5.0-stub, docs/LOCAL.md)"
+)
+
+
+def warn_if_stub(settings: Settings) -> bool:
+    """Заметное предупреждение в журнале при старте процесса с заглушкой; ``True`` — заглушка."""
+    if not uses_stub(settings):
+        return False
+    banner = "#" * 78
+    logger.warning("%s\n%s\n%s", banner, STUB_WARNING, banner)
+    return True
+
+
+async def configured_models(settings: Settings) -> AgentModels:
+    """Модели по настройкам — единая точка для API и воркеров: ``openrouter`` (по умолчанию) или
+    заглушка ``stub`` (только dev/test/local/staging; иначе ``ConfigError``). В режиме заглушки
+    сеть не используется (каталог цен OpenRouter тоже не запрашивается)."""
+    if warn_if_stub(settings):
+        return stub_models()
+    return await openrouter_models_async(settings.llm_writer_model, settings.llm_classifier_model)
+
+
+def configured_embedder(settings: Settings) -> Embedder | None:
+    """Эмбеддер по настройкам: у заглушки — детерминированный ``HashingEmbedder`` (поиск памяти и
+    базы знаний «по смыслу» работает); у настоящего поставщика модель эмбеддингов ещё не выбрана
+    (Б-66) — ``None``, память по свежести."""
+    return HashingEmbedder() if uses_stub(settings) else None

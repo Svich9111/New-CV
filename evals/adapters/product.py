@@ -318,3 +318,22 @@ class V2(ProductAdapter):
 
     name = "product.v2"
     prompt_set = PROMPTS_V2
+
+
+class Stub(ProductAdapter):
+    """Код продукта на модели-заглушке ``app.ai.stub_mode`` (задача 5.0-stub): без сети и без
+    ключа. Не оценка качества: проверяет, что кризисный протокол и конвейер продукта срабатывают
+    на входах набора и в режиме ``FEELINGS_LLM_PROVIDER=stub``."""
+
+    name = "product.stub"
+    prompt_set = PROMPTS_V0
+    report_note = (
+        "Код продукта `backend/app/ai/` на модели-заглушке `app.ai.stub_mode` (задача 5.0-stub): "
+        "шаблонные ответы с пометкой «[тест]», без сети. Не оценка качества."
+    )
+
+    def __init__(self) -> None:
+        from app.ai.stub_mode import stub_providers
+
+        writer, classifier = stub_providers()
+        super().__init__(writer, classifier)

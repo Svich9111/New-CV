@@ -30,7 +30,8 @@ from __future__ import annotations
 # 0022 р.3 (A1, MINOR-R3-3): +1 — пара, запомненная до модели, та же, что ставит черновику триггер.
 # 0022 р.4 (A8): +2 — чужой и посторонний «Не отправлять» под гонкой — 404 как у несуществующего;
 # перечитывание новой ветки reject не отдаёт черновик прежней пары как «повтор» (не 204).
-ISOLATION_MIN = 384
+# 5.0-stub (A3): +1 — сквозной сценарий на модели-заглушке: личное автора не доходит до получателя.
+ISOLATION_MIN = 385
 
 ISOLATION_SET: dict[str, int] = {
     # RLS: личные таблицы видит только владелец; партнёр, бывший, посторонний, аноним — нет
@@ -135,4 +136,6 @@ ISOLATION_SET: dict[str, int] = {
     # 0022 р.4 (A8): новая ветка reject (A8-0022-5) — чужое не раскрывается, прежняя пара не 204
     "tests/test_0022_r4_a8.py::test_foreign_and_outsider_reject_under_race_are_404_like_missing": 1,
     "tests/test_0022_r4_a8.py::test_reject_recheck_after_couple_ended_is_not_204": 1,
+    # 5.0-stub (A3): сквозной сценарий на модели-заглушке (API, воркер конвейера, без сети)
+    "tests/test_stub_mode_e2e.py::test_stub_isolation_": 1,
 }

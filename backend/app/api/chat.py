@@ -65,7 +65,7 @@ from app.ai.dialog import OwnerContext, Turn
 from app.ai.embeddings import Embedder
 from app.ai.knowledge import KnowledgeBase
 from app.ai.llm import LLMError
-from app.ai.models import AgentModels, openrouter_models_async
+from app.ai.models import AgentModels, openrouter_models_async, stub_models, uses_stub
 from app.ai.prompts import V0, PromptSet, system_prompt
 from app.ai.summary import CompressionPolicy, compress_history
 from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker, unauthorized
@@ -116,11 +116,13 @@ Emit = Callable[[str, dict[str, Any]], Awaitable[None]]
 @dataclass
 class ChatRuntime:
     """Модели, лимит и фоновые задачи чата (``app.state.chat``). Модели — из конфигурации
-    (OpenRouter, имена — ``FEELINGS_LLM_*``; создаются при первом запросе и кешируются; ошибка
-    не кешируется); в тестах — заглушки ``app.ai.stub``. Лимит — Redis (``lifespan``), без него —
-    счётчик в памяти. Хранилище лимита недоступно (ошибка или дольше ``limit_timeout_s``) —
-    «выключатель» на ``limit_cooldown_s``: в это время Redis не опрашивается, считает запасной
-    счётчик процесса ``limit_fallback`` (АР-34), в журнал — ``error``."""
+    (OpenRouter, имена — ``FEELINGS_LLM_*``; при ``FEELINGS_LLM_PROVIDER=stub`` — заглушка
+    ``app.ai.stub_mode``, эмбеддер — ``HashingEmbedder`` из ``lifespan``; создаются при первом
+    запросе и кешируются; ошибка не кешируется); в тестах — заглушки ``app.ai.stub``. Лимит —
+    Redis (``lifespan``), без него — счётчик в памяти. Хранилище лимита недоступно (ошибка или
+    дольше ``limit_timeout_s``) — «выключатель» на ``limit_cooldown_s``: в это время Redis не
+    опрашивается, считает запасной счётчик процесса ``limit_fallback`` (АР-34), в журнал —
+    ``error``."""
 
     models: AgentModels | None = None
     limiter: DailyLimit = field(default_factory=MemoryDailyLimit)
@@ -152,8 +154,14 @@ class ChatRuntime:
             return self.models
         async with self._models_lock:
             if self.models is None:
-                self.models = await openrouter_models_async(
-                    settings.llm_writer_model, settings.llm_classifier_model
+                # FEELINGS_LLM_PROVIDER (5.0-stub): заглушка — без сети; stub в production —
+                # ConfigError (старт API это уже отклонил, ``main.lifespan``).
+                self.models = (
+                    stub_models()
+                    if uses_stub(settings)
+                    else await openrouter_models_async(
+                        settings.llm_writer_model, settings.llm_classifier_model
+                    )
                 )
         return self.models
 

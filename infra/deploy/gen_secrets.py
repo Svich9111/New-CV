@@ -18,6 +18,8 @@
 - пароль суперпользователя БД — в secrets/postgres_superuser_password (600), не в .env;
 - с ``--admin-token``: токен администратора пишется в admin-token.txt (600), в .env — только
   его SHA-256; файл передать администратору защищённым каналом и удалить;
+- переменные из ``APPEND_IF_MISSING`` (пароль Redis), которых в старом .env нет совсем,
+  дописываются в конец;
 - в вывод попадают только имена заполненных переменных.
 
 Вручную остаются: FEELINGS_DOMAIN, FEELINGS_TLS, FEELINGS_TELEGRAM_BOT_TOKEN,
@@ -57,11 +59,18 @@ GENERATORS: dict[str, Callable[[], str]] = {
     "FEELINGS_API_DB_PASSWORD": _password,
     "FEELINGS_WORKER_DB_PASSWORD": _password,
     "FEELINGS_ADMIN_DB_PASSWORD": _password,
+    "FEELINGS_REDIS_PASSWORD": _password,
     "FEELINGS_TELEGRAM_WEBHOOK_SECRET": _long_secret,
     "FEELINGS_SESSION_SECRET": _long_secret,
     "FEELINGS_ENCRYPTION_KEYS": _encryption_keys,
     "FEELINGS_MEMORY_FINGERPRINT_KEY": _fingerprint_key,
 }
+# Секреты, появившиеся после первых установок: в старом .env строки нет совсем — она дописывается
+# в конец (иначе compose откажет с «задайте …»). Только для значений, которые можно создать заново
+# в любой момент: пароль Redis (ревью 5.3, Н-11; в Redis нет данных, кроме счётчиков лимитов).
+# Ключи шифрования и отпечатков так не дописываются никогда: их отсутствие — ошибка, а не повод
+# создать новые.
+APPEND_IF_MISSING = ("FEELINGS_REDIS_PASSWORD",)
 MANUAL = (
     "FEELINGS_DOMAIN",
     "FEELINGS_TLS",
@@ -147,6 +156,16 @@ def main() -> int:
         lines[i] = f"{name}={value}"
         values[name] = value
         filled.append(name)
+    present = {
+        ln.partition("=")[0].strip() for ln in lines if "=" in ln and not ln.startswith("#")
+    }
+    for name in APPEND_IF_MISSING:
+        if name not in present:
+            value = GENERATORS[name]()
+            lines.append("# Добавлено gen_secrets.py (переменной не было в .env, ревью 5.3):")
+            lines.append(f"{name}={value}")
+            values[name] = value
+            filled.append(name)
     _write_private(env, "\n".join(lines) + "\n")
     for name in filled:
         print(f"заполнено: {name}")

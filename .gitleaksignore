@@ -1,0 +1,13 @@
+# gitleaks (make audit-secrets, CI job supply-chain; ревью 5.3 MINOR-9): проверенные ложные
+# срабатывания — выдуманные значения в тестах, не секреты. Формат: коммит:файл:правило:строка.
+# Новую строку добавлять только после проверки, что значение выдумано (CLAUDE.md: агенты работают
+# только с выдуманными данными); настоящий секрет — отозвать, а не вносить сюда.
+#
+# Ключ идемпотентности чата (UUID) в тестах фронтенда:
+ced530b0919ee8544fcf0e02b500f52c29e9d26a:frontend/src/api/chat.test.ts:generic-api-key:137
+ced530b0919ee8544fcf0e02b500f52c29e9d26a:frontend/src/api/chat.test.ts:generic-api-key:168
+ced530b0919ee8544fcf0e02b500f52c29e9d26a:frontend/src/chat/session.r2.test.ts:generic-api-key:439
+# Поддельный ключ OpenRouter с меткой SECRET-A8 (тест «ключ не попадает в журнал»):
+397a4b24951eb21612271cee37c066132f5ced82:backend/tests/test_workers_a8.py:generic-api-key:484
+# Ключ идемпотентности эталонного набора (строка-метка, не секрет):
+38e600cde11b620ba27c7c07d03fdacdd8761f1e:backend/tests/test_evals_a8.py:generic-api-key:941

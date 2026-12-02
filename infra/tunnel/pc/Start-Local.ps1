@@ -10,7 +10,10 @@
   2. Проверяет: Docker Compose 2.24.4 или новее; заполнены переменные, которые вписывает оператор;
      есть ключ туннеля и known_hosts; контакты помощи проверены оператором (АР-33, иначе API не
      стартует) — или, временно, включён FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK (АР-60: тогда
-     вместо отказа заметное предупреждение с напоминанием Б-109).
+     вместо отказа заметное предупреждение с напоминанием Б-109). Модель-заглушка
+     (FEELINGS_LLM_PROVIDER=stub, задача 5.0-stub): ключ OpenRouter не нужен, но нужен
+     FEELINGS_LLM_STUB_ACK=true и не production; заметное предупреждение — только для проверки
+     интерфейса на себе, не для людей.
   3. Собирает образы, поднимает PostgreSQL и Redis.
   4. Схема базы. По умолчанию миграции НЕ выполняются (CLAUDE.md, RoadMap §4, DECISIONS АР-4 и
      АР-59): скрипт сверяет ревизию базы с кодом и, если база отстаёт или пуста, останавливается.
@@ -65,7 +68,28 @@ Protect-UserOnly $EnvFile
 Protect-UserOnly (Join-Path $PcDir 'secrets')
 
 $cfg = Read-DotEnv
-$missing = @($ManualVars | Where-Object { -not $cfg[$_] })
+# Модель (задача 5.0-stub): openrouter (по умолчанию) — нужен ключ; stub — заглушка без сети и без
+# ключа, только с FEELINGS_LLM_STUB_ACK=true и не в production (те же правила проверяет сервер).
+$llmProvider = "$($cfg['FEELINGS_LLM_PROVIDER'])"
+if ($llmProvider -eq '') { $llmProvider = 'openrouter' }
+if (@('openrouter', 'stub') -cnotcontains $llmProvider) {
+    Write-Bad 'FEELINGS_LLM_PROVIDER: допустимы только openrouter и stub.'
+    exit 2
+}
+$stubAck = "$($cfg['FEELINGS_LLM_STUB_ACK'])" -match '^(?i:1|on|t|true|y|yes)$'
+$required = $ManualVars
+if ($llmProvider -ceq 'stub') {
+    if ($cfg['FEELINGS_ENV'] -ceq 'production') {
+        Write-Bad 'FEELINGS_LLM_PROVIDER=stub запрещён при FEELINGS_ENV=production (модель-заглушка).'
+        exit 2
+    }
+    if (-not $stubAck) {
+        Write-Bad 'FEELINGS_LLM_PROVIDER=stub при staging — только вместе с FEELINGS_LLM_STUB_ACK=true (docs/LOCAL.md, «Без ключа модели»).'
+        exit 2
+    }
+    $required = @($ManualVars | Where-Object { $_ -ne 'OPENROUTER_API_KEY' })
+}
+$missing = @($required | Where-Object { -not $cfg[$_] })
 if ($missing.Count -gt 0) {
     Write-Bad "впишите в $EnvFile : $($missing -join ', ')"
     exit 2
@@ -105,6 +129,17 @@ if (-not $contacts.verified_by_operator) {
     Write-Host ''
 } elseif ($unverifiedAck) {
     Write-Host '  Контакты помощи проверены — флаг FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK больше не нужен: удалите его из .env (АР-60, Б-109).' -ForegroundColor Yellow
+}
+
+if ($llmProvider -ceq 'stub') {
+    Write-Host ''
+    Write-Host '  ##########################################################################' -ForegroundColor Yellow
+    Write-Host '  ВНИМАНИЕ: МОДЕЛЬ-ЗАГЛУШКА (FEELINGS_LLM_PROVIDER=stub). Ответы агента — шаблоны' -ForegroundColor Yellow
+    Write-Host '  с пометкой «[тест]», классификатор безопасности — правила по словам, не модель.' -ForegroundColor Yellow
+    Write-Host '  Только для проверки интерфейса НА СЕБЕ. НЕ давайте этот запуск другим людям.' -ForegroundColor Yellow
+    Write-Host '  Вернуть модель: FEELINGS_LLM_PROVIDER=openrouter и ключ OPENROUTER_API_KEY в .env.' -ForegroundColor Yellow
+    Write-Host '  ##########################################################################' -ForegroundColor Yellow
+    Write-Host ''
 }
 
 if (-not $NoBuild) {

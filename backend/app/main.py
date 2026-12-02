@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.ai.models import configured_embedder, warn_if_stub
 from app.api import (
     account,
     admin_kb,
@@ -24,6 +25,7 @@ from app.config import (
     check_auth_config,
     check_bot_config,
     check_invite_config,
+    check_llm_config,
     get_settings,
 )
 from app.core.body_limit import BodyLimit
@@ -44,6 +46,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         check_bot_config(settings)  # и без секрета вебхука и адреса Mini App (задача 1.4)
         check_admin_config(settings)  # и с токенами администратора без его подключения (2.6)
         check_help_contacts_config(settings)  # и в продуктив без проверенных контактов (АР-33)
+        check_llm_config(settings)  # и с моделью-заглушкой вне dev/test/local/staging (5.0-stub)
+        warn_if_stub(settings)  # заглушка — заметное предупреждение в журнале при старте
         # и без ключей шифрования текстов или с ключом неверной длины (задача 4.2)
         app.state.keyring = load_keyring(settings)
         engine = make_engine(settings.database_url)
@@ -54,7 +58,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
         app.state.admin_sessionmaker = make_sessionmaker(admin_engine) if admin_engine else None
         limiter = RedisDailyLimit.from_url(settings.redis_url)  # дневной лимит чата (2.1)
-        app.state.chat = chat.ChatRuntime(limiter=limiter)
+        # Эмбеддер: у модели-заглушки — детерминированный (5.0-stub), иначе пока нет (Б-66).
+        app.state.chat = chat.ChatRuntime(limiter=limiter, embedder=configured_embedder(settings))
         try:
             app.state.bot_api = BotApi(settings.telegram_bot_token)
             try:
