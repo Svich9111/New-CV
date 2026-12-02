@@ -44,7 +44,9 @@ alias dc='docker compose -f infra/deploy/docker-compose.prod.yml'
    - поставить `"verified_by_operator": true`;
    - провести изменение через репозиторий (`docs/ADMIN.md` §8).
 
-   Обходить проверку нельзя. `FEELINGS_ENV=dev`/`local`/`test` на стенде не используется: эти
+   Обходить проверку нельзя. Флаг `FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK` (АР-60) — только для
+   тестового запуска на ПК оператора (`infra/tunnel/pc/`): комплект стенда его в контейнеры не
+   передаёт, и вписывать его в `.env` стенда бессмысленно и запрещено. `FEELINGS_ENV=dev`/`local`/`test` на стенде не используется: эти
    значения разрешают режим опроса бота, а он удаляет вебхук. Compose это проверяет: точка входа
    API, воркеров и `migrate` при `FEELINGS_ENV`, отличном от `staging`/`production`, завершает
    контейнер с кодом 64 и сообщением `на стенде допустимы только staging и production`.
