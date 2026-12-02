@@ -57,7 +57,13 @@ from app.core.crypto import Keyring
 from app.core.fingerprint import FingerprintKeys, normalize
 from app.db import user_scope
 from app.repositories import memory_work as mw
-from app.repositories.chat import HistorySummary, pack_summary, unpack_summary
+from app.repositories.chat import (
+    HistorySummary,
+    OwnerGone,
+    owner_names_in,
+    pack_summary,
+    unpack_summary,
+)
 from app.repositories.memory_work import CompactionClaim, ExtractionClaim, LiveMemory, SourceText
 
 EXTRACT_VERSION = "v0"  # черновики без прогона (АР-26)
@@ -125,6 +131,15 @@ async def _owner_write(
 
 class _Rollback(Exception):
     """Завершение вернуло false или запись изменилась: откатить транзакцию владельца."""
+
+
+async def _masked(s: AsyncSession, models: AgentModels, user_id: uuid.UUID) -> AgentModels:
+    """Модели с заменой имён владельца и партнёра псевдонимами (АР-62 п.1) — в транзакции
+    чтения владельца. Владельца нет — ``_Gone`` (штатный исход, Б-44)."""
+    try:
+        return models.masked(await owner_names_in(s, user_id))
+    except OwnerGone:
+        raise _Gone from None
 
 
 def _provider(models: AgentModels) -> Any:
@@ -411,6 +426,7 @@ async def run_extraction(
             await _finish_extraction(sm, claim)
             return outcome("skipped")
         async with user_scope(sm, claim.user_id) as s:
+            models = await _masked(s, models, claim.user_id)
             turns = await mw.session_owner_turns(s, keys, claim.user_id, claim)
             partner = await mw.session_partner_messages(s, keys, claim.user_id, claim)
         if not turns and not partner:
@@ -606,6 +622,7 @@ async def run_compaction(
             return outcome("skipped")
         model = embedder.model if embedder is not None else None
         async with user_scope(sm, claim.user_id) as s:
+            models = await _masked(s, models, claim.user_id)
             items = await mw.live_memory(s, keys, claim.user_id, model)
             near: dict[uuid.UUID, list[tuple[uuid.UUID, float]]] = {}
             if model is not None:
@@ -832,6 +849,8 @@ async def run_forget(
     mark = str(job.item_id)
     cleaned = 0
     try:
+        async with user_scope(sm, job.user_id) as s:
+            models = await _masked(s, models, job.user_id)
         for _ in range(FORGET_RETRIES):
             async with user_scope(sm, job.user_id) as s:
                 pending = [

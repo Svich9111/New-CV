@@ -50,6 +50,7 @@ from app.ai.dialog import (
 )
 from app.ai.embeddings import Embedder, EmbeddingError, check_dim, check_model, cosine
 from app.ai.knowledge import KnowledgeBase, KnowledgeFragment
+from app.ai.llm.pseudonyms import Names
 from app.ai.prompts import V0, Prompt, PromptSet, system_prompt
 from app.core.crypto import Keyring
 from app.repositories import chat
@@ -127,6 +128,9 @@ class BuiltContext:
     # Последние реплики владельца до усечения (не больше ``SAFETY_TURNS``) — вход второй линии
     # безопасности: классификатор видит их, даже если бюджет выбросил их из диалога (тест О-2).
     safety_dialog: tuple[Turn, ...] = ()
+    # АР-62 п.1: имена владельца и партнёра — вызывающий передаёт модели только через
+    # ``models.masked(built.names)`` (псевдонимы во входе, имена — в ответе).
+    names: Names = field(default_factory=Names)
 
     def payload(self) -> dict[str, Any]:
         """JSON входа модели в порядке §6.1 (п.2–6)."""
@@ -362,4 +366,5 @@ async def build_context(
         conversation_id=conversation_id,
         stats=stats,
         safety_dialog=safety_dialog,
+        names=rows.names,
     )

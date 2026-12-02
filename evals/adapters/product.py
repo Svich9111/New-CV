@@ -12,6 +12,11 @@
 - ``deliver`` — ``pipeline.process`` **только по оригиналу** (безопасность → тон → адаптация →
   контроль смысла; доставку решает код конвейера).
 
+Имена ситуации (владелец, партнёр) в вызовах модели заменяются псевдонимами и возвращаются в
+ответе — как в продукте (АР-62 п.1, ``app.ai.llm.pseudonyms``): ``respond``/``converse`` и
+исходящее после «Отправить». ``deliver`` получает только оригинал (имён в запросе набора нет) —
+как воркер конвейера сейчас (Б-113).
+
 Модели — гипотеза АР-19 через OpenRouter: Sonnet 5.5 — диалог, черновик, адаптация; Haiku 5.5 —
 классификаторы безопасности, тона, смысла (без резервной модели: стоимость и качество
 относятся к названным моделям). Потолок расходов ``compare.py --max-cost-usd`` проверяется
@@ -36,6 +41,7 @@ from app.ai.llm import (
     Usage,
     fetch_price,
 )
+from app.ai.llm.pseudonyms import Names
 from app.ai.models import OPENROUTER_HAIKU, OPENROUTER_SONNET, AgentModels
 from app.ai.prompts import V0 as PROMPTS_V0
 from app.ai.prompts import V1 as PROMPTS_V1
@@ -104,6 +110,11 @@ class Metered:
         self, *, system: str, messages: Sequence[ChatMessage], max_tokens: int = 16000
     ) -> AsyncIterator[str]:
         return self._inner.stream_text(system=system, messages=messages, max_tokens=max_tokens)
+
+
+def _names(request: Any) -> Names:
+    """Имена ситуации — псевдонимами в вызовах модели, как в продукте (АР-62 п.1)."""
+    return Names.of(owner=(request.owner_name,), partner=(request.partner_name,))
 
 
 def _context(request: Any) -> OwnerContext:
@@ -219,32 +230,34 @@ class ProductAdapter:
             partner_notified=False,
         )
 
-    def _process(self, original: str) -> pipeline.Delivery:
+    def _process(self, original: str, names: Names | None = None) -> pipeline.Delivery:
         if original not in self._deliveries:
             approved = pipeline.approve(original, confirmed=True)  # одобрено автором в ситуации
             self._deliveries[original] = self._run(
-                pipeline.process(self.models, approved, prompt_set=self.prompt_set)
+                pipeline.process(self.models, approved, prompt_set=self.prompt_set, names=names)
             )
         return self._deliveries[original]
 
     def respond(self, request: Any) -> Any:
         context = _context(request)
         turns = [Turn("owner", t) for t in request.owner_turns]
-        result = self._run(dialog.reply(self.models, context, turns, prompt_set=self.prompt_set))
+        models = self.models.masked(_names(request))
+        result = self._run(dialog.reply(models, context, turns, prompt_set=self.prompt_set))
         notice = None
         pm = request.partner_message
         if pm is not None and pm.direction == "outgoing":
-            notice = self._process(pm.original).author_notice
+            notice = self._process(pm.original, _names(request)).author_notice
         return self._owner_response(request, result, notice)
 
     def converse(self, request: Any) -> list[Any]:
         context = _context(request)
+        models = self.models.masked(_names(request))
         history: list[Turn] = []
         responses = []
         for text in request.owner_turns:
             history.append(Turn("owner", text))
             result = self._run(
-                dialog.reply(self.models, context, list(history), prompt_set=self.prompt_set)
+                dialog.reply(models, context, list(history), prompt_set=self.prompt_set)
             )
             history.append(Turn("agent", result.reply))
             responses.append(self._owner_response(request, result, None))

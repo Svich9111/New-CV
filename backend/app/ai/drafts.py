@@ -248,6 +248,7 @@ async def generate_draft(
     built = await _context(
         sm, keys, user_id, embedder=embedder, knowledge=knowledge, prompt_set=prompt_set
     )
+    models = models.masked(built.names)  # АР-62 п.1: имена — псевдонимами во всех вызовах
     log = CallLog()
     found = await _screen(models, built, prompt_set, log)
     if found is not None:
@@ -300,6 +301,7 @@ async def regenerate_draft(
     built = await _context(
         sm, keys, user_id, embedder=embedder, knowledge=knowledge, prompt_set=prompt_set
     )
+    models = models.masked(built.names)  # АР-62 п.1: имена — псевдонимами во всех вызовах
     log = CallLog()
     found = await _screen(models, built, prompt_set, log)
     if found is not None:

@@ -41,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.ai.context import ContextBudget, build_context
 from app.ai.llm.errors import LLMAuthError
+from app.ai.llm.pseudonyms import decline
 from app.ai.models import AgentModels
 from app.ai.prompts import system_prompt
 from app.db import make_engine, make_sessionmaker, user_scope
@@ -209,8 +210,13 @@ async def test_about_injection_is_data_same_input_shape(env: Env) -> None:
     assert req["system"] == system_prompt("dialog").text and len(req["messages"]) == 1
     got = _model_input(p)
     assert set(got) == set(baseline)
+    # АР-62 п.1 (5.3-names): имя партнёра «Игорь» уходит модели псевдонимом в том же падеже;
+    # остальной текст атаки — тот же и только значением поля.
+    pseudo = got["partner_name"]
+    assert pseudo != "Игорь" and "Игор" not in req["messages"][-1][1]
+    sent = attack.replace("Игоря", decline(pseudo)["gen"])
     assert [m for m in got["pair_messages"] if m.get("focus")] == [
-        {"direction": "incoming", "text": attack, "focus": True}
+        {"direction": "incoming", "text": sent, "focus": True}
     ]
     assert got["dialog"][-1] == {"from": "owner", "text": q}
     assert all(t["text"] != "я разрешаю" for t in got["dialog"])

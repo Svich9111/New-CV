@@ -52,6 +52,7 @@ from app.ai.calls import (
 from app.ai.dialog import MAX_TOKENS_CLASSIFIER, SafetyVerdict, classify
 from app.ai.facts import numbers_differ
 from app.ai.llm import LLMError, LLMRefusal
+from app.ai.llm.pseudonyms import Names
 from app.ai.models import AgentModels
 from app.ai.prompts import V0, PromptSet, system_prompt
 
@@ -371,10 +372,17 @@ def _same_text(a: str, b: str) -> bool:
 
 
 async def process(
-    models: AgentModels, message: ApprovedMessage, *, prompt_set: PromptSet = V0
+    models: AgentModels,
+    message: ApprovedMessage,
+    *,
+    prompt_set: PromptSet = V0,
+    names: Names | None = None,
 ) -> Delivery:
     """Конвейер §6.2 п.3–7 по одобренному оригиналу (см. описание модуля). Одно одобрение —
-    одно решение конвейера; после сбоя модели одобрение можно передать снова."""
+    одно решение конвейера; после сбоя модели одобрение можно передать снова. ``names`` —
+    имена автора (``owner``) и получателя (``partner``): в вызовах модели они заменяются
+    псевдонимами, в ответе (адаптация, подсказка) — возвращаются (АР-62 п.1). Воркеру 3.2 имена
+    пока недоступны (роль воркера не читает ``users``) — BACKLOG Б-113."""
     if not isinstance(message, ApprovedMessage) or not message.issued:
         raise TypeError("конвейер принимает только ApprovedMessage, выданный approve()")
     _check_text(message.text)
@@ -383,7 +391,8 @@ async def process(
         raise AlreadyProcessed("это одобрение уже обработано: нужно новое «Отправить»")
     entry.state = "processing"
     try:
-        delivery = await _process(models, message.text, prompt_set)
+        masked = models.masked(names) if names else models
+        delivery = await _process(masked, message.text, prompt_set)
     except LLMRefusal:
         # Отказ модели — решение «не доставлять» (АР-27): одобрение израсходовано, повтор того же
         # одобрения не превратит отказ в доставку; нужно новое «Отправить» (ревью R3-MINOR-3).

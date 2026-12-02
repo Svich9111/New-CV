@@ -510,6 +510,9 @@ async def _prepare(
         raise unauthorized() from exc
     except Exception as exc:
         logger.warning("chat: context build failed: %s", type(exc).__name__)
+    # АР-62 п.1: имена владельца и партнёра — псевдонимами во всех вызовах модели этого ответа
+    # (классификатор, агент, сжатие истории в фоне).
+    out.models = await _masked(out.models, sm, user_id, out.built)
     # Сборка — целиком: ``screen`` берёт ``built.safety_dialog`` (до усечения бюджетом).
     source: BuiltContext | list[Turn] = (
         out.built if out.built is not None else [Turn("owner", body)]
@@ -518,7 +521,32 @@ async def _prepare(
     return out
 
 
-async def _prepare_unsaved(rt: ChatRuntime, settings: Settings, body: str) -> _Prepared:
+async def _masked(
+    models: AgentModels,
+    sm: async_sessionmaker[AsyncSession],
+    user_id: uuid.UUID,
+    built: BuiltContext | None,
+) -> AgentModels:
+    """Модели с заменой имён (АР-62 п.1): имена — из сборки контекста, а если она не удалась —
+    отдельным чтением своей строки. Не прочитались и они (БД недоступна) — модели без замены:
+    тогда в модель уходит только реплика владельца классификатору — кризисный ответ важнее
+    (§9.3; остаточный риск — BACKLOG Б-113)."""
+    if built is not None:
+        return models.masked(built.names)
+    try:
+        return models.masked(await chat_repo.owner_names(sm, user_id))
+    except Exception as exc:  # в т. ч. OwnerGone: имён нет — заменять нечего
+        logger.warning("chat: owner names unavailable: %s", type(exc).__name__)
+        return models
+
+
+async def _prepare_unsaved(
+    rt: ChatRuntime,
+    settings: Settings,
+    body: str,
+    sm: async_sessionmaker[AsyncSession],
+    user_id: uuid.UUID,
+) -> _Prepared:
     """Реплику владельца сохранить не удалось (ревью MINOR-1): классификатор — по самой реплике,
     чтобы кризисный ответ ушёл и в этом случае (§9.3)."""
     out = _Prepared()
@@ -527,6 +555,7 @@ async def _prepare_unsaved(rt: ChatRuntime, settings: Settings, body: str) -> _P
     except LLMError as exc:
         out.models_error = exc
         return out
+    out.models = await _masked(out.models, sm, user_id, None)
     await _screen(rt, out.models, out, [Turn("owner", body)])
     return out
 
@@ -1017,7 +1046,9 @@ async def _unsaved_turn(
     started = time.monotonic()
     logger.error("chat: owner turn not saved: %s", type(error).__name__)
     try:
-        prep = await until_disconnect(request.receive, _prepare_unsaved(rt, settings, body))
+        prep = await until_disconnect(
+            request.receive, _prepare_unsaved(rt, settings, body, sm, user_id)
+        )
     except ClientGone:
         return Response(status_code=CLIENT_CLOSED)
     if not prep.crisis and not prep.no_verdict:

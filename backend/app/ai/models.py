@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 
 from app.ai.embeddings import Embedder, HashingEmbedder
 from app.ai.llm import FallbackProvider, LLMProvider, OpenRouterProvider, fetch_price
+from app.ai.llm.pseudonyms import Names, with_names
 from app.config import LLM_STUB, Settings, check_llm_config
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,17 @@ class AgentModels:
     meaning: LLMProvider
     # Сжатие истории чата (2.1, ``summary.v0``); ``None`` — модель классификатора (``safety``).
     summary: LLMProvider | None = None
+
+    def masked(self, names: Names | None) -> AgentModels:
+        """Те же модели, но имена ``names`` до модели не доходят: во входе — псевдонимы, в ответе
+        — снова имена (АР-62 п.1, ``app.ai.llm.pseudonyms``). Прежняя замена снимается (вызов с
+        уже заменёнными моделями не оборачивает дважды); пустые ``names`` — модели без замены."""
+        changes = {
+            f.name: with_names(value, names)
+            for f in fields(self)
+            if (value := getattr(self, f.name)) is not None
+        }
+        return replace(self, **changes)
 
     @classmethod
     def single(cls, provider: LLMProvider) -> AgentModels:

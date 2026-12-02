@@ -22,13 +22,14 @@ import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.embeddings import to_pgvector
+from app.ai.llm.pseudonyms import Names
 from app.core import crypto
 from app.core.crypto import Keyring
 from app.db import sqlstate, user_scope
@@ -172,13 +173,15 @@ class ContextRows:
     # 0022 (Б-8, ТЗ §4.4 п.5): входящее, которое разбирает агент («Ответить с агентом») — версия
     # для получателя, как владелец её видел; None — не задано или больше не доступно.
     about: PairRow | None = None
+    # АР-62 п.1: имена владельца (обращение, имя) и партнёра — для замены псевдонимами до модели.
+    names: Names = field(default_factory=Names)
 
 
 def _uuid(value: object) -> uuid.UUID:
     return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
 
 
-async def _owner(s: AsyncSession, user_id: uuid.UUID) -> tuple[str, str, uuid.UUID, bytes | None]:
+async def _owner_row(s: AsyncSession, user_id: uuid.UUID) -> Any:
     row = (
         await s.execute(
             text(
@@ -191,8 +194,24 @@ async def _owner(s: AsyncSession, user_id: uuid.UUID) -> tuple[str, str, uuid.UU
     ).one_or_none()
     if row is None:
         raise OwnerGone
-    owner = (row.address_form or row.name or "").strip()
-    return owner, (row.partner_name or "").strip(), _uuid(row.agent_id), row.profile_summary_enc
+    return row
+
+
+def _names(row: Any) -> Names:
+    """Имена для замены псевдонимами (АР-62 п.1): первым — как агент обращается к владельцу."""
+    return Names.of(owner=(row.address_form, row.name), partner=(row.partner_name,))
+
+
+async def owner_names_in(s: AsyncSession, user_id: uuid.UUID) -> Names:
+    """Имена владельца и партнёра (из своего онбординга) в транзакции владельца. ``OwnerGone`` —
+    владельца или агента нет. Данных партнёра (его строки) здесь нет: RLS их не отдаёт."""
+    return _names(await _owner_row(s, user_id))
+
+
+async def owner_names(sm: async_sessionmaker[AsyncSession], user_id: uuid.UUID) -> Names:
+    """То же отдельной транзакцией владельца (``user_scope``)."""
+    async with user_scope(sm, user_id) as s:
+        return await owner_names_in(s, user_id)
 
 
 async def _summary(
@@ -509,7 +528,10 @@ async def read_context(
     не позже этой (см. ``_turns_after``). ``about`` — входящее, которое разбирает агент (0022):
     отдельно от ``pair`` (в ``pair`` его нет)."""
     async with user_scope(sm, user_id) as s:
-        owner, partner, agent_id, profile_blob = await _owner(s, user_id)
+        row = await _owner_row(s, user_id)
+        owner = (row.address_form or row.name or "").strip()
+        partner = (row.partner_name or "").strip()
+        agent_id, profile_blob = _uuid(row.agent_id), row.profile_summary_enc
         own, summary, summary_lost = await _summary(s, keys, user_id, conversation_id)
         if not own:
             raise LookupError("диалог не найден среди своих")
@@ -548,6 +570,7 @@ async def read_context(
         unavailable=unavailable,
         vector_rejected=bool(rejected),
         about=about_row,
+        names=_names(row),
     )
 
 

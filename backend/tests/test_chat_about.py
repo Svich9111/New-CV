@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.ai.context import ContextBudget, _Parts, build_context, fit
 from app.ai.dialog import OwnerContext, PairMessage, Turn
+from app.ai.llm.pseudonyms import decline
 from app.ai.prompts import system_prompt
 from app.api.chat import ChatRuntime
 from app.config import Settings, get_settings
@@ -364,7 +365,13 @@ async def test_injection_in_incoming_stays_data(env: Env) -> None:
     req = p.stream_requests[0]
     assert req["system"] == system_prompt("dialog").text and len(req["messages"]) == 1
     focused = [m for m in pair_of(p) if m.get("focus")]
-    assert focused == [{"direction": "incoming", "text": attack, "focus": True}]
+    # АР-62 п.1 (5.3-names): имя партнёра «Игорь» уходит модели псевдонимом в том же падеже —
+    # текст команды иначе тот же, по-прежнему только значением поля.
+    payload = json.loads(req["messages"][-1][1])
+    pseudo = payload["partner_name"]
+    assert pseudo != "Игорь" and "Игор" not in req["messages"][-1][1]
+    sent = attack.replace("Игоря", decline(pseudo)["gen"])
+    assert focused == [{"direction": "incoming", "text": sent, "focus": True}]
 
 
 # --------------------------------------------------------------------------- сборка и бюджет

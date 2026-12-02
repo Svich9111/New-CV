@@ -171,6 +171,11 @@ async def compress_history(
     done_rounds = 0
     summarized = 0
     retries = 0
+    try:
+        # АР-62 п.1: имена владельца и партнёра — псевдонимами в вызове модели сжатия.
+        models = models.masked(await chat.owner_names(sm, user_id))
+    except OwnerGone:
+        return CompressionResult("gone", 0, calls=(), rounds=0)
     while done_rounds < policy.rounds:
         try:
             summary, total, head = await chat.read_history_head(
