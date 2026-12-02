@@ -14,10 +14,21 @@ SHA-256 предъявленного со всеми за постоянное �
 тело запроса ограничено на уровне сервера — `core.body_limit`), формат — по содержимому и
 расширению (415 `unsupported_format`), затем `admin_kb_upload`: FK001 → 413, FK002 → 409
 `duplicate_document`, 22023 → 422. Журнал действий пишут функции БД (АР-24), обработчики — нет.
-Ответы не кэшируются (`Cache-Control: no-store`)."""
+Ответы не кэшируются (`Cache-Control: no-store`).
+
+**Неудачные входы** (предложение A7, ADMIN.md §7; ревью 5.3 MINOR-2; включается
+`FEELINGS_ADMIN_AUTH_LIMIT_ENABLED` — после того как A1 добавит 429 путям `/admin/*`): каждый 401
+засчитывается в Redis по адресу клиента (в ключе — хеш адреса, не адрес) и в общий счётчик.
+Не меньше `admin_auth_fail_per_ip` неудач с адреса за `admin_auth_fail_ip_window_s` или
+`admin_auth_fail_total` всего за `admin_auth_fail_total_window_s` — 429 `rate_limited` с
+`Retry-After` до конца окна, **в том числе с верным токеном** (иначе 429/200 — подсказка для
+подбора). 403 `admin_only` неудачей не считается. Хранилище недоступно — проверка пропускается
+(ошибка — в журнал): подбор 256-битного токена невозможен и без неё, а вход администратора
+важнее. Адрес — `request.client` (uvicorn `--proxy-headers` за Caddy, порт API не опубликован)."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import io
@@ -35,6 +46,7 @@ from starlette.datastructures import UploadFile
 
 from app.api.deps import AppSettings, get_sessionmaker, unauthorized
 from app.config import Settings, admin_token_hashes
+from app.core.limits import FailureWindow, MemoryFailureWindow
 from app.core.session import SessionError, read_token
 from app.errors import AppError, not_found
 from app.kb.parse import ParseError, ParseLimits, parse_txt
@@ -70,6 +82,65 @@ def _validation() -> AppError:
 # --------------------------------------------------------------------------- вход администратора
 
 
+ADMIN_LIMITED_MESSAGE = "Слишком много неудачных попыток входа — попробуйте позже"
+GUARD_TIMEOUT_S = 0.5
+_IP_KEY_DOMAIN = b"feelings/admin-fail-ip/v1\x00"
+
+
+class AdminGuard:
+    """Счётчик неудачных входов администратора (``app.state.admin_guard``)."""
+
+    def __init__(self, store: FailureWindow | None = None) -> None:
+        self.store: FailureWindow = store if store is not None else MemoryFailureWindow()
+
+    @staticmethod
+    def ip_key(request: Request) -> str:
+        host = request.client.host if request.client is not None else "unknown"
+        return "ip:" + hashlib.sha256(_IP_KEY_DOMAIN + host.encode()).hexdigest()[:32]
+
+    def _windows(self, request: Request, settings: Settings) -> list[tuple[str, int, int]]:
+        return [
+            (
+                self.ip_key(request),
+                settings.admin_auth_fail_ip_window_s,
+                settings.admin_auth_fail_per_ip,
+            ),
+            ("all", settings.admin_auth_fail_total_window_s, settings.admin_auth_fail_total),
+        ]
+
+    async def check(self, request: Request, settings: Settings) -> None:
+        """Порог достигнут по адресу или всего — 429 (до проверки токена)."""
+        for key, window_s, limit in self._windows(request, settings):
+            try:
+                state = await asyncio.wait_for(self.store.count(key, window_s), GUARD_TIMEOUT_S)
+            except Exception as exc:
+                logger.error("admin auth: failure store unavailable (%s)", type(exc).__name__)
+                return
+            if state.count >= limit:
+                logger.warning("admin auth: event=locked scope=%s", key.split(":", 1)[0])
+                raise AppError(
+                    429,
+                    "rate_limited",
+                    ADMIN_LIMITED_MESSAGE,
+                    headers={"Retry-After": str(state.retry_after_s), "Cache-Control": "no-store"},
+                )
+
+    async def failed(self, request: Request, settings: Settings) -> None:
+        for key, window_s, _ in self._windows(request, settings):
+            try:
+                await asyncio.wait_for(self.store.add(key, window_s), GUARD_TIMEOUT_S)
+            except Exception as exc:
+                logger.error("admin auth: failure store unavailable (%s)", type(exc).__name__)
+                return
+
+
+def admin_guard(request: Request) -> AdminGuard:
+    guard: AdminGuard | None = getattr(request.app.state, "admin_guard", None)
+    if guard is None:
+        guard = request.app.state.admin_guard = AdminGuard()
+    return guard
+
+
 def is_admin_token(token: str, hashes: tuple[bytes, ...]) -> bool:
     """SHA-256 токена совпал с одним из действующих; сравнение — со всеми, за постоянное время."""
     digest = hashlib.sha256(token.encode()).digest()
@@ -84,12 +155,16 @@ async def admin_access(
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
     settings: AppSettings,
 ) -> None:
-    if creds is None or creds.scheme.lower() != "bearer":
-        raise unauthorized()
-    if is_admin_token(creds.credentials, admin_token_hashes(settings)):
-        return
-    if await _is_user_session(request, creds.credentials, settings):
-        raise AppError(403, "admin_only", "Доступно только администратору")
+    guard = admin_guard(request) if settings.admin_auth_limit_enabled else None
+    if guard is not None:
+        await guard.check(request, settings)
+    if creds is not None and creds.scheme.lower() == "bearer":
+        if is_admin_token(creds.credentials, admin_token_hashes(settings)):
+            return
+        if await _is_user_session(request, creds.credentials, settings):
+            raise AppError(403, "admin_only", "Доступно только администратору")
+    if guard is not None:
+        await guard.failed(request, settings)
     raise unauthorized()
 
 
@@ -253,7 +328,9 @@ async def upload_document(
         data = await _read_limited(upload)
         if not data:
             raise _validation()
-        fmt = detect_format(upload.filename or "", data)
+        # Ревью 5.3 MINOR-7: проверка до 20 МиБ (декодирование TXT, оглавление ZIP) — в потоке,
+        # цикл событий (SSE чата всех пользователей) не блокируется.
+        fmt = await asyncio.to_thread(detect_format, upload.filename or "", data)
         if fmt is None:
             raise unsupported_format()
     finally:

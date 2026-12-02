@@ -30,7 +30,13 @@ from app.config import (
 )
 from app.core.body_limit import BodyLimit
 from app.core.crypto import load_keyring
-from app.core.limits import RedisDailyLimit
+from app.core.limits import (
+    DRAFTS_KEY_PREFIX,
+    SENDS_KEY_PREFIX,
+    LimitGate,
+    RedisDailyLimit,
+    RedisFailureWindow,
+)
 from app.core.logging import install_log_redaction
 from app.db import make_engine, make_sessionmaker
 from app.errors import install_error_handlers
@@ -59,7 +65,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.admin_sessionmaker = make_sessionmaker(admin_engine) if admin_engine else None
         limiter = RedisDailyLimit.from_url(settings.redis_url)  # дневной лимит чата (2.1)
         # Эмбеддер: у модели-заглушки — детерминированный (5.0-stub), иначе пока нет (Б-66).
-        app.state.chat = chat.ChatRuntime(limiter=limiter, embedder=configured_embedder(settings))
+        app.state.chat = chat.ChatRuntime(
+            limiter=limiter,
+            embedder=configured_embedder(settings),
+            # Черновики и отправка (ревью 5.3 MAJOR-1) — тот же клиент Redis, свои ключи.
+            draft_gate=LimitGate("drafts", limiter.scoped(DRAFTS_KEY_PREFIX)),
+            send_gate=LimitGate("sends", limiter.scoped(SENDS_KEY_PREFIX)),
+        )
+        # Неудачные входы в админ-API (предложение A7, ADMIN.md §7) — тот же клиент Redis.
+        app.state.admin_guard = admin_kb.AdminGuard(RedisFailureWindow(limiter.client))
         try:
             app.state.bot_api = BotApi(settings.telegram_bot_token)
             try:
@@ -87,6 +101,8 @@ app.state.keyring = None  # набор ключей шифрования соз�
 # Модели, лимит и фоновые задачи личного чата; при старте — с лимитом в Redis (lifespan).
 app.state.chat = chat.ChatRuntime()
 app.state.admin_sessionmaker = None  # подключение администратора (lifespan; тесты задают своё)
+# Счётчик неудачных входов администратора: в памяти, при старте — в Redis (lifespan).
+app.state.admin_guard = admin_kb.AdminGuard()
 app.state.bot_updates = UpdateDeduplicator()  # идемпотентность по update_id (в памяти)
 install_error_handlers(app)
 WEBHOOK_MAX_BODY_BYTES = 16 * 1024 * 1024

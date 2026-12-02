@@ -71,7 +71,7 @@ from app.ai.summary import CompressionPolicy, compress_history
 from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker, unauthorized
 from app.config import Settings
 from app.core.crypto import Keyring
-from app.core.limits import DailyLimit, LimitDecision, MemoryDailyLimit
+from app.core.limits import DailyLimit, LimitDecision, LimitGate, MemoryDailyLimit
 from app.db import RETRYABLE_SQLSTATES, sqlstate
 from app.errors import AppError
 from app.help import help_contacts, help_status
@@ -132,6 +132,9 @@ class ChatRuntime:
     compression: CompressionPolicy = field(default_factory=CompressionPolicy)
     prompt_set: PromptSet = V0
     limit_fallback: MemoryDailyLimit = field(default_factory=MemoryDailyLimit)
+    # Черновики и отправка партнёру (ревью 5.3 MAJOR-1): свои счётчики, тот же «выключатель».
+    draft_gate: LimitGate = field(default_factory=lambda: LimitGate("drafts"))
+    send_gate: LimitGate = field(default_factory=lambda: LimitGate("sends"))
     limit_timeout_s: float = LIMIT_STORE_TIMEOUT_S
     limit_cooldown_s: float = LIMIT_STORE_COOLDOWN_S
     reply_lease_s: float = REPLY_LEASE_S

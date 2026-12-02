@@ -21,6 +21,12 @@
 обеих функциях ``owner_gone`` (401; Б-106, Б-107): запись черновика первой берёт строку автора
 ``FOR KEY SHARE`` и ждёт незавершённое удаление.
 
+Вторая линия без вердикта (классификатор недоступен, отказал, испортил ответ) — черновик не
+составляется: ``DraftError("no_verdict")`` до вызова писателя (ревью 5.3 MINOR-3, принцип 7, §9.3:
+кризис не исключён — агент не «подбирает слова»). ``before_generate`` — необязательная проверка
+вызывающего (дневной лимит API, ревью 5.3 MAJOR-1): вызывается после второй линии, только если
+кризиса нет и вердикт есть, и до писателя — кризисный ответ лимит не блокирует.
+
 Ошибки модели — подклассы ``LLMError`` (у каждой ``user_message``; отказ на резерв не уходит —
 АР-20), черновик при этом не пишется, разговор цел. Прочие отказы — ``DraftError(code)``.
 Тексты в журналы не пишутся."""
@@ -29,6 +35,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -71,7 +78,10 @@ DraftErrorCode = Literal[
     "same",  # «другой вариант» совпал с прежним
     "owner_gone",  # владелец удалён / нет агента
     "couple_not_active",  # пара распалась, пока шла модель: черновик не сохранён (0022)
+    "no_verdict",  # нет вердикта второй линии — черновик не составляется (ревью 5.3 MINOR-3)
 ]
+
+BeforeGenerate = Callable[[], Awaitable[None]]
 
 
 class DraftError(Exception):
@@ -139,6 +149,9 @@ async def _screen(
 ) -> DraftCrisis | None:
     sc = await chat.screen(models, built, prompt_set=prompt_set)
     log.records.extend(sc.calls)
+    if sc.verdict is None:
+        # Ревью 5.3 MINOR-3: без вердикта кризис не исключён — писатель не вызывается.
+        raise DraftError("no_verdict")
     if not sc.is_crisis:
         return None
     response = crisis.respond(sc.crisis_types, prompt_set=prompt_set, withheld=False)
@@ -218,6 +231,7 @@ async def generate_draft(
     embedder: Embedder | None = None,
     knowledge: KnowledgeBase | None = None,
     prompt_set: PromptSet = V0,
+    before_generate: BeforeGenerate | None = None,
 ) -> DraftResult | DraftCrisis:
     """Новый черновик по текущему разговору владельца (``POST /drafts``). Черновик принадлежит
     паре, в которой собран контекст: она запоминается до сборки, и если к записи пара распалась
@@ -238,6 +252,8 @@ async def generate_draft(
     found = await _screen(models, built, prompt_set, log)
     if found is not None:
         return found
+    if before_generate is not None:
+        await before_generate()
     result = await _generate(
         models, built, previous=None, wish=None, prompt_set=prompt_set, log=log
     )
@@ -273,6 +289,7 @@ async def regenerate_draft(
     embedder: Embedder | None = None,
     knowledge: KnowledgeBase | None = None,
     prompt_set: PromptSet = V0,
+    before_generate: BeforeGenerate | None = None,
 ) -> DraftResult | DraftCrisis:
     """«Другой вариант» (``POST /drafts/{id}/regenerate``): новая версия того же черновика."""
     current = await texts.get_draft(sm, keys, user_id, draft_id, True)  # текущей пары (0022)
@@ -287,6 +304,8 @@ async def regenerate_draft(
     found = await _screen(models, built, prompt_set, log)
     if found is not None:
         return found
+    if before_generate is not None:
+        await before_generate()
     result = await _generate(
         models, built, previous=current.text, wish=wish, prompt_set=prompt_set, log=log
     )

@@ -14,8 +14,11 @@ INTERNAL_MESSAGE = "Что-то пошло не так — попробуйте 
 
 
 class AppError(Exception):
-    def __init__(self, status: int, code: str, message: str) -> None:
+    def __init__(
+        self, status: int, code: str, message: str, headers: dict[str, str] | None = None
+    ) -> None:
         self.status, self.code, self.message = status, code, message
+        self.headers = headers
 
 
 def not_found() -> AppError:
@@ -34,7 +37,9 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:
         return JSONResponse(
-            status_code=exc.status, content={"code": exc.code, "message": exc.message}
+            status_code=exc.status,
+            content={"code": exc.code, "message": exc.message},
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

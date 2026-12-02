@@ -106,6 +106,16 @@ class Settings(BaseSettings):
     # окно — календарные сутки UTC, счётчик — в Redis (`redis_url`); кризисные реплики
     # засчитываются, но не отклоняются (ТЗ §9.3).
     chat_daily_limit: int = Field(default=100, ge=1)
+    # Черновики и отправка партнёру (ревью 5.3 MAJOR-1, ТЗ §10): свои дневные счётчики на
+    # пользователя, окно и хранилище — как у чата (app.core.limits). ``draft_daily_limit`` —
+    # `POST /drafts` и `/drafts/{id}/regenerate` (каждый — классификатор и модель-писатель);
+    # ``send_daily_limit`` — `/drafts/{id}/send` и `/couple/messages/{id}/resend` (каждая —
+    # 3–4 вызова модели в конвейере). Кризисный ответ лимит не блокирует (§9.3, принцип 7).
+    draft_daily_limit: int = Field(default=50, ge=1)
+    send_daily_limit: int = Field(default=30, ge=1)
+    # Включение 429 на этих путях. Пока в контракте (api/openapi.yaml) у них нет ответа 429 —
+    # выключено: включать только после правки контракта A1 (тест test_contract проверяет).
+    draft_limits_enabled: bool = False
     # Строка-комментарий SSE для поддержания соединения, если событий нет дольше (секунды).
     chat_keepalive_s: float = Field(default=15.0, gt=0)
     # Модели OpenRouter по ролям (гипотеза АР-19); ключ — OPENROUTER_API_KEY (не FEELINGS_).
@@ -125,6 +135,14 @@ class Settings(BaseSettings):
     admin_token_sha256: str = ""
     # Подключение администратора: роль входа — член feelings_admin (Б-75), не feelings_api.
     admin_database_url: str = ""
+    # Ограничение неудачных входов в админ-API (предложение A7, ADMIN.md §7; ревью 5.3 MINOR-2):
+    # 401 считаются в Redis по адресу клиента (хеш) и всего; превышение — 429 до конца окна,
+    # в том числе с верным токеном. Пока в контракте у /admin/* нет 429 — выключено (A1).
+    admin_auth_limit_enabled: bool = False
+    admin_auth_fail_per_ip: int = Field(default=10, ge=1)
+    admin_auth_fail_ip_window_s: int = Field(default=900, ge=1)
+    admin_auth_fail_total: int = Field(default=100, ge=1)
+    admin_auth_fail_total_window_s: int = Field(default=3600, ge=1)
     # Предел тела запроса на уровне сервера (байты): тело больше не читается целиком в память.
     # Загрузка материала базы знаний — свой предел (20 МиБ файла + поля формы, app.api.admin_kb).
     max_request_body_bytes: int = Field(default=1_048_576, ge=1024)

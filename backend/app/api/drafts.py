@@ -22,30 +22,52 @@
 пути `/drafts*` видят только черновики текущей активной пары (0022, A8-0022-1, ТЗ §4.5 п.2):
 черновик прежней пары — 404, как чужой; при выходе из пары незавершённые черновики закрываются
 (`app_leave_couple`). 402 до этапа 4 не отдаётся. Требуется онбординг (403). Ответы с
-текстом — `no-store`. В журнал — только событие и код, без текстов и id."""
+текстом — `no-store`. В журнал — только событие и код, без текстов и id.
+
+**Вторая линия без вердикта** (ревью 5.3 MINOR-3): черновик не составляется — 503
+`llm_unavailable` с указанием на помощь (как `error` чата, АР-34 п.2); лимит не засчитывается.
+
+**Дневные лимиты** (ревью 5.3 MAJOR-1, ТЗ §10; включаются `FEELINGS_DRAFT_LIMITS_ENABLED` после
+правки контракта A1): `POST /drafts` и `regenerate` — счётчик `draft_daily_limit`, проверка
+**после** второй линии и до писателя (`before_generate`): кризис отдаётся и при исчерпанном
+лимите (засчитывается с `force`, фоновой задачей — ответ не ждёт хранилища); 429 не
+засчитывается. `send` (и `POST /couple/messages/{id}/resend`) — счётчик `send_daily_limit`,
+засчитывается до функции БД и возвращается, если ничего не отправлено (ошибка 4xx/5xx). Ответ —
+429 `rate_limited` с `Retry-After`, как у чата."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai import drafts as ai_drafts
 from app.ai.drafts import DraftCrisis, DraftError, DraftResult
 from app.ai.llm import LLMError, LLMRefusal
 from app.ai.models import AgentModels
-from app.api.chat import SAFETY_EVENTS_WAIT_S, runtime
+from app.api.chat import SAFETY_EVENTS_WAIT_S, help_hint, runtime
 from app.api.couple_messages import PartnerMessage
 from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker, unauthorized
+from app.api.limits import (
+    RateLimited,
+    SendCharge,
+    charge_send,
+    limits_on,
+    rate_limited_response,
+)
+from app.config import Settings
+from app.core.crypto import Keyring
 from app.errors import AppError, not_found
 from app.help import help_contacts, help_status
 from app.repositories import drafts as repo
-from app.repositories.drafts import DraftRow
+from app.repositories.drafts import DraftRow, SentMessage
 from app.schemas import UnavailableText
 
 router = APIRouter(tags=["drafts"])
@@ -62,6 +84,46 @@ _DRAFT_ERRORS: dict[str, tuple[int, str, str]] = {
     "not_editable": (409, "not_editable", "Этот черновик уже нельзя изменить"),
     "couple_not_active": (409, "couple_not_active", "Пара не активна — отправить сообщение некому"),
 }
+
+
+NO_VERDICT_MESSAGE = (
+    "Проверка безопасности сейчас недоступна, поэтому черновик не составлен. Разговор сохранён — "
+    "попробуйте через минуту."
+)
+DRAFTS_LIMITED_MESSAGE = "На сегодня лимит черновиков исчерпан — продолжим завтра"
+
+
+def _draft_limit_check(
+    request: Request, settings: Settings, user_id: uuid.UUID
+) -> Callable[[], Awaitable[None]] | None:
+    """Проверка лимита черновиков для ``ai_drafts.*(before_generate=…)``: вызывается после
+    второй линии, только без кризиса и с вердиктом (кризис лимит не блокирует)."""
+    if not limits_on(settings):
+        return None
+    gate = runtime(request).draft_gate
+
+    async def check() -> None:
+        decision = await gate.acquire(user_id, settings.draft_daily_limit, force=False)
+        if not decision.allowed:
+            raise RateLimited(decision, DRAFTS_LIMITED_MESSAGE)
+
+    return check
+
+
+def _charge_crisis(request: Request, settings: Settings, user_id: uuid.UUID) -> None:
+    """Кризис засчитывается (как в чате), но не отклоняется: ``force``, фоновой задачей —
+    кризисный ответ хранилище лимита не ждёт."""
+    if not limits_on(settings):
+        return
+    gate = runtime(request).draft_gate
+
+    async def charge() -> None:
+        try:
+            await gate.acquire(user_id, settings.draft_daily_limit, force=True)
+        except Exception as exc:  # запасной счётчик уже внутри; это — ошибка кода
+            logger.error("drafts: crisis limit charge failed: %s", type(exc).__name__)
+
+    runtime(request).spawn(charge())
 
 
 def _not_editable() -> AppError:
@@ -169,6 +231,9 @@ def _map_errors(exc: Exception) -> AppError:
     if isinstance(exc, DraftError):
         if exc.code == "owner_gone":
             return unauthorized()
+        if exc.code == "no_verdict":
+            # Ревью 5.3 MINOR-3, принцип 7: кризис не исключён — с указанием на помощь.
+            return AppError(503, "llm_unavailable", f"{NO_VERDICT_MESSAGE} {help_hint()}")
         status, code, message = _DRAFT_ERRORS[exc.code]
         return AppError(status, code, message)
     if isinstance(exc, LLMRefusal):
@@ -218,12 +283,16 @@ async def create_draft(
             embedder=rt.embedder,
             knowledge=rt.knowledge,
             prompt_set=rt.prompt_set,
+            before_generate=_draft_limit_check(request, settings, user_id),
         )
+    except RateLimited as exc:
+        return rate_limited_response(exc, "drafts")
     except (DraftError, LLMError) as exc:
         err = _map_errors(exc)
         logger.info("drafts: event=error code=%s", err.code)
         raise err from exc
     if isinstance(out, DraftCrisis):
+        _charge_crisis(request, settings, user_id)
         return await _crisis(request, sm, user_id, out, None)
     logger.info("drafts: event=created")
     return JSONResponse(
@@ -321,12 +390,16 @@ async def regenerate_draft(
             embedder=rt.embedder,
             knowledge=rt.knowledge,
             prompt_set=rt.prompt_set,
+            before_generate=_draft_limit_check(request, settings, user_id),
         )
+    except RateLimited as exc:
+        return rate_limited_response(exc, "drafts")
     except (DraftError, LLMError) as exc:
         err = _map_errors(exc)
         logger.info("drafts: event=error code=%s", err.code)
         raise err from exc
     if isinstance(out, DraftCrisis):
+        _charge_crisis(request, settings, user_id)
         return await _crisis(request, sm, user_id, out, target)
     logger.info("drafts: event=regenerated")
     return JSONResponse(
@@ -347,12 +420,21 @@ async def reject_draft(draft_id: str, user_id: OnboardedUser, sm: SessionMaker) 
 
 @router.post("/drafts/{draft_id}/send", status_code=202)
 async def send_draft(
-    draft_id: str, payload: SendBody, user_id: OnboardedUser, sm: SessionMaker, keys: Keys
+    draft_id: str,
+    payload: SendBody,
+    request: Request,
+    user_id: OnboardedUser,
+    sm: SessionMaker,
+    keys: Keys,
+    settings: AppSettings,
 ) -> Response:
+    target = _id(draft_id)
     try:
-        m = await repo.send(
-            sm, keys, user_id, _id(draft_id), expected_version=payload.expected_version
-        )
+        charge = await charge_send(request, settings, user_id)
+    except RateLimited as exc:
+        return rate_limited_response(exc, "drafts send")
+    try:
+        m = await _send(sm, keys, user_id, target, payload.expected_version, charge)
     except repo.DraftNotFound as exc:
         raise not_found() from exc
     except repo.NotEditable as exc:
@@ -394,6 +476,22 @@ async def send_draft(
         withheld_crisis_blocks=None,
     )
     return JSONResponse(out.model_dump(mode="json"), status_code=202, headers=NO_STORE)
+
+
+async def _send(
+    sm: async_sessionmaker[AsyncSession],
+    keys: Keyring,
+    user_id: uuid.UUID,
+    draft_id: uuid.UUID,
+    expected_version: int,
+    charge: SendCharge,
+) -> SentMessage:
+    """``repo.send``; ничего не отправлено (любая ошибка) — засчитанное возвращается."""
+    try:
+        return await repo.send(sm, keys, user_id, draft_id, expected_version=expected_version)
+    except BaseException:
+        await charge.refund_quietly()
+        raise
 
 
 def _id(value: str) -> uuid.UUID:

@@ -37,11 +37,14 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker, unauthorized
+from app.api.limits import RateLimited, SendCharge, charge_send, rate_limited_response
+from app.core.crypto import Keyring
 from app.errors import AppError, not_found
 from app.repositories import couple_messages as repo
 from app.repositories.couple_messages import FeedPosition, Gone, NotResendable
@@ -140,6 +143,21 @@ def decode_cursor(secret: str, user_id: uuid.UUID, cursor: str) -> FeedPosition:
         raise bad from exc
 
 
+async def _resend(
+    sm: async_sessionmaker[AsyncSession],
+    keys: Keyring,
+    user_id: uuid.UUID,
+    message_id: uuid.UUID,
+    charge: SendCharge,
+) -> repo.Resent:
+    """``repo.resend``; ничего не поставлено (любая ошибка) — засчитанное возвращается."""
+    try:
+        return await repo.resend(sm, keys, user_id, message_id)
+    except BaseException:
+        await charge.refund_quietly()
+        raise
+
+
 def _message_id(value: str) -> uuid.UUID:
     try:
         return uuid.UUID(value)
@@ -212,10 +230,23 @@ async def mark_read(message_id: str, user_id: OnboardedUser, sm: SessionMaker) -
 
 
 @router.post("/couple/messages/{message_id}/resend", status_code=202)
-async def resend(message_id: str, user_id: OnboardedUser, sm: SessionMaker, keys: Keys) -> Response:
+async def resend(
+    message_id: str,
+    request: Request,
+    user_id: OnboardedUser,
+    sm: SessionMaker,
+    keys: Keys,
+    settings: AppSettings,
+) -> Response:
     msg = _message_id(message_id)
+    # Ревью 5.3 MAJOR-1: «Отправить снова» — тот же дневной счётчик, что «Отправить» (каждый
+    # повтор — конвейер с вызовами модели); в конвейер не поставлено — засчитанное возвращается.
     try:
-        out = await repo.resend(sm, keys, user_id, msg)
+        charge = await charge_send(request, settings, user_id)
+    except RateLimited as exc:
+        return rate_limited_response(exc, "couple messages resend")
+    try:
+        out = await _resend(sm, keys, user_id, msg, charge)
     except Gone as exc:
         raise not_found() from exc
     except NotResendable as exc:
@@ -229,6 +260,8 @@ async def resend(message_id: str, user_id: OnboardedUser, sm: SessionMaker, keys
         raise AppError(409, "not_resendable", message) from exc
     except repo.OwnerGone as exc:
         raise unauthorized() from exc
+    if not out.queued:  # уже в конвейере или доставлено — повтор нажатия, вызовов модели нет
+        await charge.refund()
     logger.info("couple messages: event=resend queued=%s", out.queued)
     r = out.item
     body = PartnerMessage(
