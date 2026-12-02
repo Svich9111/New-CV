@@ -105,7 +105,7 @@ function Crisis({ view, onHelp, onChat }: { view: CrisisView; onHelp: () => void
         {/* Ответ протокола целиком, как пришёл: ничего не сокращается и не смягчается (ТЗ §9.3). */}
         <p className="crisis__text">{view.text ?? CRISIS_FALLBACK}</p>
         <h2 className="crisis__title">Помощь рядом</h2>
-        <HelpContacts contacts={view.contacts} />
+        <HelpContacts contacts={view.contacts} note={view.note} />
         <button type="button" className="btn btn--block btn--ghost" onClick={onHelp}>
           Все контакты помощи
         </button>

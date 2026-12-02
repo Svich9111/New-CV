@@ -4,7 +4,7 @@
  * принятия приглашения после «Помощь» → «Назад».
  */
 import { screen } from "@testing-library/react";
-import { CONTACTS, FakeServer, PARTNER_TOKEN } from "../test/fakeApi";
+import { CONTACTS, FakeServer, PARTNER_TOKEN, helpBody } from "../test/fakeApi";
 import { fakeTelegram } from "../test/fakeTelegram";
 import { heading, renderApp, type Rendered } from "../test/renderApp";
 import type { TgBackButton, TgMainButton } from "../telegram/webapp";
@@ -120,7 +120,7 @@ describe("D7: «Помощь» — номер 112 ссылкой всегда", 
   test("в списке сервера нет 112 — свои записи и 112 в конце; неверные и повторы отброшены", async () => {
     const server = new FakeServer();
     const line = { name: "Линия помощи", phone: "8-800-000-00-00", description: "Описание." };
-    server.inject("GET", "/help/contacts", 200, [line, line, { name: "Плохая", phone: "8-800", description: "x", round_the_clock: "да" }]);
+    server.inject("GET", "/help", 200, helpBody([line, line, { name: "Плохая", phone: "8-800", description: "x", round_the_clock: "да" }]));
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());

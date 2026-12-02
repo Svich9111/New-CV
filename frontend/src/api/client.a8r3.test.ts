@@ -105,12 +105,17 @@ const PATHS: Path[] = [
     ok: [{ id: UUID, status: "active", members: [{ role: "partner", is_me: true }] }],
   },
   {
-    label: "GET /help/contacts",
+    label: "GET /help",
     method: "GET",
-    path: "/help/contacts",
+    path: "/help",
     status: 200,
-    call: (a) => a.helpContacts(),
-    ok: [[], [{ name: "112", phone: "112", description: "", ...EXTRA }]],
+    call: (a) => a.help(),
+    // Б-110: `HelpContactList` — непроверенный список с пометкой и проверенный без неё; записи с лишними полями.
+    ok: [
+      { contacts: [{ name: "112", phone: "112", description: "", ...EXTRA }], verified_by_operator: false, unverified_note: "Список уточняется." },
+      { contacts: [{ name: "112", phone: "112", description: "" }], verified_by_operator: true, unverified_note: null },
+      { contacts: [{}], verified_by_operator: false, unverified_note: null },
+    ],
   },
 ];
 
@@ -145,7 +150,6 @@ describe("A8 р.3 · граничные корректные ответы про
 describe("A8 р.3 · мусор на верхнем уровне — bad_response на каждом пути", () => {
   for (const p of PATHS) {
     for (const [label, body] of JUNK) {
-      if (p.path === "/help/contacts" && Array.isArray(body)) continue; // массив — верный вид списка
       test(`${p.label}: ${label} — bad_response`, async () => {
         const { server, api } = await loggedIn();
         server.inject(p.method, p.path, p.status, body);

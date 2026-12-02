@@ -3,7 +3,7 @@
  * (поток SSE по частям и целиком, обрыв, отмена, срок тишины, ответы до потока). Заглушка сервера — по контракту.
  */
 import { Api, ApiError, type ChatOutcome } from "./client";
-import { FakeServer, crisis, delta, done, errorEvent, gate, json } from "../test/fakeApi";
+import { FakeServer, HELP_NOTE, crisis, delta, done, errorEvent, gate, json } from "../test/fakeApi";
 import { INIT_DATA } from "../test/fakeTelegram";
 
 async function api(server = new FakeServer().onboarded(), timeouts?: ConstructorParameters<typeof Api>[0]["timeouts"]) {
@@ -82,7 +82,7 @@ describe("POST /chat/messages — поток ответа", () => {
     expect(parts).toEqual([]);
     expect(out).toEqual({
       kind: "crisis",
-      data: { messageId: "c1", text: "Ответ протокола целиком.", replace: false, contacts: [contacts[0]] },
+      data: { messageId: "c1", text: "Ответ протокола целиком.", replace: false, contacts: [contacts[0]], note: HELP_NOTE },
     });
   });
 

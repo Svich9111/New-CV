@@ -387,7 +387,7 @@ export function Chat() {
             {it.crisis && (
               <section className="crisis" aria-label="Контакты помощи">
                 <h2 className="crisis__title">Помощь рядом</h2>
-                <HelpContacts contacts={it.crisis} />
+                <HelpContacts contacts={it.crisis} note={it.crisisNote ?? null} />
                 <button type="button" className="btn btn--block btn--ghost" onClick={() => push({ name: "help" })}>
                   Все контакты помощи
                 </button>

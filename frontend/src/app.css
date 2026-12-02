@@ -179,6 +179,8 @@ fieldset.field { border: 0; padding: 0; margin-left: 0; margin-right: 0; min-wid
 .contacts { list-style: none; padding: 0; margin: 0 0 12px; }
 .contact { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .contact:last-child { border-bottom: 0; }
+/* Пометка «список не проверен» (Б-110): та же спокойная плашка «i», что у пояснений; не красная (ТЗ §8). */
+.help-note .note { margin-bottom: 12px; overflow-wrap: anywhere; }
 .contact__phone { display: inline-block; font-weight: 700; font-size: var(--font-size-lead); color: var(--text); text-underline-offset: 3px; padding: 4px 0; }
 .rules, .steps { padding-left: 20px; margin: 0 0 12px; }
 .rules li, .steps li { margin-bottom: 6px; }

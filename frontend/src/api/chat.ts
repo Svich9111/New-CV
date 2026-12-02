@@ -8,6 +8,7 @@
  * Тексты реплик здесь только разбираются — никуда не пишутся и не журналируются.
  */
 import { isDateTime } from "./datetime";
+import { helpNote } from "./help";
 import type { ChatErrorCode, ChatHistory, ChatMessage, ChatStreamDone, HelpContact } from "./types";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -138,6 +139,11 @@ export interface CrisisEvent {
   text: string | null;
   replace: boolean;
   contacts: HelpContact[];
+  /**
+   * Пометка «список не проверен оператором» (`unverified_note` при `verified_by_operator: false`, Б-110) — показывается
+   * рядом с контактами; `null` — список проверен или поля не того вида (тогда пометки нет, контакты и 112 — всё равно).
+   */
+  note: string | null;
 }
 
 /** Реплика владельца принята (АР-51): `messageId` — её id, `null` — сохранить не удалось. */
@@ -210,6 +216,7 @@ export function parseEvent(raw: RawEvent, isContact: (c: unknown) => c is HelpCo
           // Вид поля не тот — показанное заменяется целиком: показать лишнее хуже, чем показать ответ протокола.
           replace: d.replace !== false,
           contacts: contactsOf(d.contacts, isContact),
+          note: helpNote(d.verified_by_operator, d.unverified_note),
         },
       };
     }

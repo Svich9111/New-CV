@@ -267,25 +267,25 @@ describe("A8 р.2 — кризис из истории (ТЗ §9.3 «всегд�
     expect(mineByKey(chat, key).status).toEqual({ kind: "answered" });
     expect(chat.getSnapshot().outcome?.kind).not.toBe("failed");
     expect(shown(chat)).toEqual(["owner:Мне плохо", "agent:Ответ протокола."]);
-    expect(server.calls("GET", "/help/contacts")).toHaveLength(1);
+    expect(server.calls("GET", "/help")).toHaveLength(1);
   });
 
   test("кризис на более старой странице; контакты сначала не загрузились — при следующей сверке запрашиваются снова", async () => {
     const server = new FakeServer().onboarded();
     server.addChat("agent", "Старый ответ протокола.", undefined, { crisis: true });
     server.seedChat(30);
-    server.inject("GET", "/help/contacts", 503, { code: "service_unavailable", message: "x" });
+    server.inject("GET", "/help", 503, { code: "service_unavailable", message: "x" });
     const { chat } = await mk(server);
     expect(chat.getSnapshot().items.some((it) => it.text === "Старый ответ протокола.")).toBe(false);
     await chat.loadOlder();
     const old = () => chat.getSnapshot().items.find((it) => it.text === "Старый ответ протокола.");
-    await vi.waitFor(() => expect(server.calls("GET", "/help/contacts")).toHaveLength(1));
+    await vi.waitFor(() => expect(server.calls("GET", "/help")).toHaveLength(1));
     expect(old()?.crisis).toEqual([]);
     // Следующая сверка (реплика не дошла) — контакты запрашиваются ещё раз и встают под старым кризисом.
     server.failNetwork("POST", "/chat/messages");
     await say(chat, "Ещё");
     await vi.waitFor(() => expect(old()?.crisis).toEqual(CONTACTS));
-    expect(server.calls("GET", "/help/contacts")).toHaveLength(2);
+    expect(server.calls("GET", "/help")).toHaveLength(2);
   });
 });
 

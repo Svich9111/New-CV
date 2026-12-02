@@ -16,6 +16,7 @@ import {
   isMessageOriginal,
   isPartnerMessage,
   parseDraftOutcome,
+  type CrisisView,
 } from "./couple";
 import { CRISIS_BLOCKS, CRISIS_BLOCK_NAMES, crisisBlocks, serverCrisisBlocks, withheldCrisisBlocks } from "../couple/crisis";
 import { SERVER_CRISIS_CASES } from "../test/crisisCases";
@@ -68,31 +69,58 @@ describe("isDraft", () => {
 });
 
 describe("isDraftCrisis и parseDraftOutcome (дискриминатор kind)", () => {
-  const crisis = { kind: "crisis", text: "Протокол", contacts: CONTACTS, draft_id: null };
-  test("строго: корректный, draft_id uuid/нет поля", () => {
+  const NOTE = "Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.";
+  const crisis = { kind: "crisis", text: "Протокол", contacts: CONTACTS, draft_id: null, verified_by_operator: false, unverified_note: NOTE };
+  test("строго: корректный, draft_id uuid/нет поля; список проверен — пометка null (Б-110)", () => {
     expect(isDraftCrisis(crisis)).toBe(true);
     expect(isDraftCrisis({ ...crisis, draft_id: ID })).toBe(true);
     expect(isDraftCrisis(strip({ ...crisis, draft_id: undefined }))).toBe(true);
+    expect(isDraftCrisis({ ...crisis, verified_by_operator: true, unverified_note: null })).toBe(true);
+    expect(isDraftCrisis({ ...crisis, unverified_note: null })).toBe(true);
+    expect(isDraftCrisis({ ...crisis, unverified_note: "ё".repeat(300) })).toBe(true);
   });
   test.each([
     ["пустой текст", { text: "" }],
     ["нет контактов", { contacts: [] }],
     ["лишнее поле", { extra: 1 }],
     ["draft_id не uuid", { draft_id: "x" }],
-  ])("строго неверный: %s", (_n, patch) => expect(isDraftCrisis({ ...crisis, ...patch })).toBe(false));
+    ["нет verified_by_operator", { verified_by_operator: undefined }],
+    ["нет unverified_note", { unverified_note: undefined }],
+    ["verified_by_operator строкой", { verified_by_operator: "false" }],
+    ["unverified_note пустая", { unverified_note: "" }],
+    ["unverified_note длиннее 300", { unverified_note: "ё".repeat(301) }],
+    ["unverified_note числом", { unverified_note: 1 }],
+    ["проверенный список с пометкой", { verified_by_operator: true }],
+  ])("строго неверный: %s", (_n, patch) => expect(isDraftCrisis(strip({ ...crisis, ...patch }))).toBe(false));
 
   test("draft — только строго по схеме; crisis — при любом виде (помощь всегда, §9.3)", () => {
     expect(parseDraftOutcome(draft, isHelpContact)).toEqual({ kind: "draft", draft });
     expect(parseDraftOutcome({ ...draft, version: 0 }, isHelpContact)).toBeNull();
     expect(parseDraftOutcome({ kind: "other" }, isHelpContact)).toBeNull();
     expect(parseDraftOutcome(null, isHelpContact)).toBeNull();
-    expect(parseDraftOutcome({ kind: "crisis" }, isHelpContact)).toEqual({ kind: "crisis", text: null, contacts: [], draftId: null });
+    expect(parseDraftOutcome({ kind: "crisis" }, isHelpContact)).toEqual({ kind: "crisis", text: null, contacts: [], note: null, draftId: null });
     expect(parseDraftOutcome({ ...crisis, contacts: [{ bad: 1 }, CONTACTS[0]], draft_id: ID, extra: 1 }, isHelpContact)).toEqual({
       kind: "crisis",
       text: "Протокол",
       contacts: [CONTACTS[0]],
+      note: NOTE,
       draftId: ID,
     });
+  });
+
+  test("Б-110: пометка — только при verified_by_operator === false и пометке по контракту", () => {
+    const note = (patch: Record<string, unknown>) => (parseDraftOutcome({ ...crisis, ...patch }, isHelpContact) as CrisisView).note;
+    expect(note({})).toBe(NOTE);
+    expect(note({ unverified_note: `  ${NOTE}  ` })).toBe(NOTE);
+    expect(note({ verified_by_operator: true, unverified_note: null })).toBeNull();
+    // Противоречие (проверен, но с пометкой) — пометки нет: показывать её нечего, контакты и 112 — всё равно.
+    expect(note({ verified_by_operator: true })).toBeNull();
+    expect(note({ unverified_note: null })).toBeNull();
+    expect(note({ verified_by_operator: undefined })).toBeNull();
+    expect(note({ verified_by_operator: "false" })).toBeNull();
+    expect(note({ unverified_note: "   " })).toBeNull();
+    expect(note({ unverified_note: "ё".repeat(301) })).toBeNull();
+    expect(note({ unverified_note: { text: NOTE } })).toBeNull();
   });
 });
 

@@ -342,7 +342,7 @@ describe("accepted без id (реплику сохранить не удало�
 });
 
 describe("Кризис в истории (MINOR-3, ТЗ §9.3)", () => {
-  test("crisis: true в истории — под ответом контакты из /help/contacts", async () => {
+  test("crisis: true в истории — под ответом контакты из /help", async () => {
     const server = new FakeServer().onboarded();
     const o = server.addChat("owner", "Мне плохо", undefined, { client_message_id: newMessageKey() });
     server.addChat("agent", "Ответ протокола.", undefined, { reply_to: o.id, crisis: true });
@@ -350,15 +350,15 @@ describe("Кризис в истории (MINOR-3, ТЗ §9.3)", () => {
     const { chat } = await mk(server);
     await vi.waitFor(() => expect(chat.getSnapshot().items.find((it) => it.text === "Ответ протокола.")?.crisis).toEqual(CONTACTS));
     expect(chat.getSnapshot().items.find((it) => it.text === "Обычный ответ")?.crisis).toBeUndefined();
-    expect(server.calls("GET", "/help/contacts")).toHaveLength(1);
+    expect(server.calls("GET", "/help")).toHaveLength(1);
   });
 
   test("контакты не загрузились — блок всё равно есть (пустой список: экран добавит 112)", async () => {
     const server = new FakeServer().onboarded();
     server.addChat("agent", "Ответ протокола.", undefined, { crisis: true });
-    server.inject("GET", "/help/contacts", 503, { code: "service_unavailable", message: "x" });
+    server.inject("GET", "/help", 503, { code: "service_unavailable", message: "x" });
     const { chat } = await mk(server);
-    await vi.waitFor(() => expect(server.calls("GET", "/help/contacts")).toHaveLength(1));
+    await vi.waitFor(() => expect(server.calls("GET", "/help")).toHaveLength(1));
     expect(chat.getSnapshot().items[0].crisis).toEqual([]);
   });
 

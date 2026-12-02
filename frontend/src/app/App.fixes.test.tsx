@@ -6,7 +6,7 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { TIMEOUTS } from "../api/client";
 import { POLL_MS } from "../screens/Invite";
-import { FakeServer, PARTNER_TOKEN } from "../test/fakeApi";
+import { FakeServer, PARTNER_TOKEN, helpBody } from "../test/fakeApi";
 import { fakeTelegram } from "../test/fakeTelegram";
 import { heading, renderApp, type Rendered } from "../test/renderApp";
 import type { Route } from "./routes";
@@ -80,12 +80,12 @@ describe("D1: срок ответа", () => {
     }
   });
 
-  test("/help/contacts повис — 112 виден сразу, по сроку — пояснение «не получилось загрузить»", async () => {
+  test("/help повис — 112 виден сразу, по сроку — пояснение «не получилось загрузить»", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const server = new FakeServer();
       const base = server.fetch;
-      server.fetch = (i, init) => (String(i).endsWith("/help/contacts") ? new Promise<Response>(() => undefined) : base(i, init));
+      server.fetch = (i, init) => (String(i).endsWith("/help") ? new Promise<Response>(() => undefined) : base(i, init));
       const r = renderApp({ server });
       await heading("Твой личный агент");
       await r.user.click(helpLink());
@@ -104,9 +104,9 @@ describe("D1: срок ответа", () => {
 });
 
 describe("D2: 2xx с телом не того вида", () => {
-  test("«Помощь»: /help/contacts 200 text/html — запасной 112 и пояснение, экран не падает", async () => {
+  test("«Помощь»: /help 200 text/html — запасной 112 и пояснение, экран не падает", async () => {
     const server = new FakeServer();
-    html200(server, "/help/contacts");
+    html200(server, "/help");
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());
@@ -115,7 +115,7 @@ describe("D2: 2xx с телом не того вида", () => {
   });
 
   test("«Помощь»: в списке с сервера записи не той схемы отброшены, пустой итог — 112", async () => {
-    const server = new FakeServer().inject("GET", "/help/contacts", 200, [null, { name: 1 }, { name: "x" }]);
+    const server = new FakeServer().inject("GET", "/help", 200, helpBody([null, { name: 1 }, { name: "x" }]));
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
+import { helpNote } from "../api/help";
 import { errorText } from "../api/messages";
 import type { ExportText, HelpContact, PartnerMessage } from "../api/types";
 import { useApp } from "../app/store";
@@ -11,6 +12,12 @@ import { Heading } from "../ui/Heading";
 import { Loading, Notice } from "../ui/Notice";
 import { HelpLine } from "./Draft";
 import { HelpContacts } from "./Help";
+
+/** Контакты помощи для протокола у остановленного сообщения и пометка «список не проверен» (Б-110). */
+interface HelpShown {
+  contacts: HelpContact[];
+  note: string | null;
+}
 
 /** Размер страницы ленты. */
 export const FEED_PAGE = 30;
@@ -112,7 +119,7 @@ function Outgoing({
   onResend,
 }: {
   m: PartnerMessage;
-  contacts: HelpContact[] | null;
+  contacts: HelpShown | null;
   resend: ResendState | undefined;
   onHelp: () => void;
   onChat: () => void;
@@ -150,7 +157,7 @@ function Outgoing({
                 </p>
               ))}
               <h3 className="crisis__title">Помощь рядом</h3>
-              <HelpContacts contacts={contacts ?? []} />
+              <HelpContacts contacts={contacts?.contacts ?? []} note={contacts?.note ?? null} />
               <button type="button" className="btn btn--block btn--ghost" onClick={onHelp}>
                 Все контакты помощи
               </button>
@@ -285,7 +292,7 @@ export function Messages() {
   const [restarted, setRestarted] = useState(false);
   /** «Отправить снова» ответило 404: сообщения больше нет в ленте — пояснение над обновлённой лентой. */
   const [gone, setGone] = useState<string | null>(null);
-  const [contacts, setContacts] = useState<HelpContact[] | null>(null);
+  const [contacts, setContacts] = useState<HelpShown | null>(null);
   const [originals, setOriginals] = useState<Record<string, { open: boolean; loading: boolean; error?: string }>>({});
   /** Нерасшифрованные оригиналы — только на время экрана (в кеш сессии не попадают). */
   const [originalText, setOriginalText] = useState<Record<string, ExportText>>({});
@@ -323,14 +330,15 @@ export function Messages() {
     first();
   }, [first]);
 
-  // Остановленное безопасностью — протокол помощи с контактами (`GET /help/contacts`; без них — 112 всегда).
+  // Остановленное безопасностью — протокол помощи с контактами и пометкой о проверке списка (`GET /help`, Б-110;
+  // без них — 112 всегда).
   const needContacts = items.some((m) => m.status === "withheld" && m.withheld_reason === "safety");
   useEffect(() => {
     if (!needContacts || contacts !== null) return;
     let current = true;
-    api.helpContacts().then(
-      (c) => current && setContacts(c),
-      () => current && setContacts([]),
+    api.help().then(
+      (h) => current && setContacts({ contacts: h.contacts, note: helpNote(h.verified_by_operator, h.unverified_note) }),
+      () => current && setContacts({ contacts: [], note: null }),
     );
     return () => {
       current = false;

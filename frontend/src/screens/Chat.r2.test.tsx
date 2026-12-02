@@ -51,10 +51,10 @@ describe("Кризисный ответ из истории (MINOR-3, ТЗ §9.3
   test("контакты не загрузились — блок с 112 всё равно под ответом", async () => {
     const server = pairedServer();
     server.addChat("agent", "Ответ протокола.", undefined, { crisis: true });
-    server.inject("GET", "/help/contacts", 503, { code: "service_unavailable", message: "x" });
+    server.inject("GET", "/help", 503, { code: "service_unavailable", message: "x" });
     await openChat(server);
     const block = await screen.findByRole("region", { name: "Контакты помощи" });
-    await waitFor(() => expect(server.calls("GET", "/help/contacts")).toHaveLength(1));
+    await waitFor(() => expect(server.calls("GET", "/help")).toHaveLength(1));
     expect(within(block).getByRole("link", { name: "112" })).toHaveAttribute("href", "tel:112");
   });
 

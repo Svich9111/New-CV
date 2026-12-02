@@ -46,7 +46,7 @@ describe("A8 · приватность токена и initData (ТЗ §9.1 п.5
     const api = apiFor(server);
     await api.login();
     await api.me();
-    await api.helpContacts();
+    await api.help();
     for (const l of server.log.filter((x) => x.path !== "/auth/telegram")) {
       expect(JSON.stringify(l)).not.toContain("hash=fake");
     }
@@ -103,9 +103,9 @@ describe("A8 · 401 без бесконечного цикла (карточка
     expect(server.calls("POST", "/auth/telegram").length).toBeLessThanOrEqual(2);
   });
 
-  test("публичный /help/contacts с 401 не вызывает вход", async () => {
-    const server = new FakeServer().inject("GET", "/help/contacts", 401, { code: "unauthorized", message: "x" });
-    await caught(apiFor(server).helpContacts());
+  test("публичный /help с 401 не вызывает вход", async () => {
+    const server = new FakeServer().inject("GET", "/help", 401, { code: "unauthorized", message: "x" });
+    await caught(apiFor(server).help());
     expect(server.calls("POST", "/auth/telegram")).toHaveLength(0);
   });
 
@@ -245,10 +245,10 @@ describe("A8 · успешный ответ не того вида (2xx без J
   // (Help.tsx: `list.length` на null — исключение внутри then, отклонение никто не ловит), экран
   // входящего приглашения падает при отрисовке (`state.invite.inviter_name`), `GET /couple` → «пары нет».
   // Ожидается: 2xx с телом не по схеме — ApiError (ТЗ §9.3 «помощь доступна всегда»).
-  it("A8-1.5-D2: GET /help/contacts 200 text/html — ошибка, а не null", async () => {
+  it("A8-1.5-D2: GET /help 200 text/html — ошибка, а не null", async () => {
     const server = new FakeServer();
     server.fetch = async () => new Response("<!doctype html><html></html>", { status: 200, headers: { "Content-Type": "text/html" } });
-    await expect(apiFor(server).helpContacts()).rejects.toBeInstanceOf(ApiError);
+    await expect(apiFor(server).help()).rejects.toBeInstanceOf(ApiError);
   });
 
   it("A8-1.5-D2: POST /auth/telegram 200 text/html — ApiError, а не TypeError", async () => {
@@ -258,10 +258,10 @@ describe("A8 · успешный ответ не того вида (2xx без J
   });
 
   // Факт по D2 обращён после исправления (A4, р.1): раньше здесь фиксировалось `null`.
-  test("факт по D2: 200 с HTML на /help/contacts — ApiError bad_response, а не null", async () => {
+  test("факт по D2: 200 с HTML на /help — ApiError bad_response, а не null", async () => {
     const server = new FakeServer();
     server.fetch = async () => new Response("<html></html>", { status: 200, headers: { "Content-Type": "text/html" } });
-    const e = await caught(apiFor(server).helpContacts());
+    const e = await caught(apiFor(server).help());
     expect(e).toMatchObject({ status: 200, code: "bad_response" });
   });
 });
@@ -279,13 +279,13 @@ describe("A8 · параметры запроса", () => {
     await api.login();
     await api.me();
     await api.couple();
-    await api.helpContacts();
+    await api.help();
     await caught(api.invite("A".repeat(43)));
     for (const { url, init } of inits) {
       expect(init.credentials).toBe("omit");
       expect(init.cache).toBe("no-store");
       const auth = new Headers(init.headers).get("Authorization");
-      if (url.endsWith("/auth/telegram") || url.endsWith("/help/contacts")) expect(auth).toBeNull();
+      if (url.endsWith("/auth/telegram") || url.endsWith("/help")) expect(auth).toBeNull();
       else expect(auth).toMatch(/^Bearer test-session-/);
     }
   });

@@ -72,11 +72,34 @@ describe("parseEvent — строгая проверка событий", () => 
   test("crisis принимается всегда: испорченные контакты отброшены, без текста — text null, replace не boolean — замена", () => {
     const good = { name: "Линия", phone: "8 800 000-00-00", description: "Выдуманная" };
     const r = parseEvent(ev("crisis", { message_id: null, text: "Ответ протокола", replace: false, contacts: [good, { name: 1 }] }), isHelpContact);
-    expect(r).toEqual({ event: "crisis", data: { messageId: null, text: "Ответ протокола", replace: false, contacts: [good] } });
+    expect(r).toEqual({ event: "crisis", data: { messageId: null, text: "Ответ протокола", replace: false, contacts: [good], note: null } });
     const broken = parseEvent(ev("crisis", "не json"), isHelpContact);
-    expect(broken).toEqual({ event: "crisis", data: { messageId: null, text: null, replace: true, contacts: [] } });
+    expect(broken).toEqual({ event: "crisis", data: { messageId: null, text: null, replace: true, contacts: [], note: null } });
     const blank = parseEvent(ev("crisis", { message_id: "m", text: "   ", replace: "no", contacts: "x" }), isHelpContact);
-    expect(blank).toEqual({ event: "crisis", data: { messageId: "m", text: null, replace: true, contacts: [] } });
+    expect(blank).toEqual({ event: "crisis", data: { messageId: "m", text: null, replace: true, contacts: [], note: null } });
+  });
+
+  test("Б-110: crisis с verified_by_operator и unverified_note — пометка рядом с контактами; проверенный — без неё", () => {
+    const good = { name: "Линия", phone: "8 800 000-00-00", description: "Выдуманная" };
+    const NOTE = "Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.";
+    const base = { message_id: "m", text: "Ответ протокола", replace: false, contacts: [good] };
+    const note = (extra: Record<string, unknown>) => {
+      const r = parseEvent(ev("crisis", { ...base, ...extra }), isHelpContact);
+      return r?.event === "crisis" ? r.data.note : "нет события";
+    };
+    // Новые обязательные поля не делают событие «испорченным»: текст, контакты и replace — как пришли.
+    expect(parseEvent(ev("crisis", { ...base, verified_by_operator: false, unverified_note: NOTE }), isHelpContact)).toEqual({
+      event: "crisis",
+      data: { messageId: "m", text: "Ответ протокола", replace: false, contacts: [good], note: NOTE },
+    });
+    expect(note({ verified_by_operator: true, unverified_note: null })).toBeNull();
+    expect(note({ verified_by_operator: false, unverified_note: null })).toBeNull();
+    expect(note({ verified_by_operator: true, unverified_note: NOTE })).toBeNull();
+    expect(note({ verified_by_operator: "false", unverified_note: NOTE })).toBeNull();
+    expect(note({ unverified_note: NOTE })).toBeNull();
+    expect(note({ verified_by_operator: false, unverified_note: "" })).toBeNull();
+    expect(note({ verified_by_operator: false, unverified_note: "ё".repeat(301) })).toBeNull();
+    expect(note({ verified_by_operator: false, unverified_note: "ё".repeat(300) })).toBe("ё".repeat(300));
   });
 
   test("error: незнакомый код и испорченное тело — internal (контракт ChatErrorCode)", () => {

@@ -7,6 +7,7 @@
  */
 import { isExportText } from "./chat";
 import { isDateTime } from "./datetime";
+import { helpNote, isHelpContactList } from "./help";
 import type { CoupleFeed, Draft, DraftCrisis, HelpContact, MessageOriginal, PartnerMessage } from "./types";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -78,11 +79,12 @@ export function pickOpenDraft(items: readonly Draft[], replyTo: string | null, e
   return items.find((d) => (d.reply_to_id?.toLowerCase() ?? null) === want && !exclude.has(d.id)) ?? null;
 }
 
-const CRISIS_KEYS = new Set(["kind", "text", "draft_id", "contacts"]);
+const CRISIS_KEYS = new Set(["kind", "text", "draft_id", "contacts", "verified_by_operator", "unverified_note"]);
 
 /**
  * `DraftCrisis` строго по контракту: `kind: crisis`, непустой текст, контакты — массив из ≥ 1 записи, `draft_id` — uuid,
- * null или нет поля; других полей нет (`additionalProperties: false`). Экран кризис показывает и при нарушении
+ * null или нет поля; `verified_by_operator` и `unverified_note` — обязательны и того же вида, что в `HelpContactList`
+ * (Б-110, `isHelpContactList`); других полей нет (`additionalProperties: false`). Экран кризис показывает и при нарушении
  * (см. `parseDraftOutcome`) — эта проверка для тестов контракта и сверки заглушки.
  */
 export function isDraftCrisis(v: unknown): v is DraftCrisis {
@@ -92,9 +94,8 @@ export function isDraftCrisis(v: unknown): v is DraftCrisis {
     v.kind === "crisis" &&
     typeof v.text === "string" &&
     v.text.length > 0 &&
-    Array.isArray(v.contacts) &&
-    v.contacts.length >= 1 &&
-    optUuidOrNull(v.draft_id)
+    optUuidOrNull(v.draft_id) &&
+    isHelpContactList({ contacts: v.contacts, verified_by_operator: v.verified_by_operator, unverified_note: v.unverified_note })
   );
 }
 
@@ -103,6 +104,8 @@ export interface CrisisView {
   kind: "crisis";
   text: string | null;
   contacts: HelpContact[];
+  /** Пометка «список не проверен оператором» рядом с контактами (Б-110); `null` — нет пометки (`helpNote`). */
+  note: string | null;
   /** «Другой вариант»: прежний черновик, не изменённый сервером. */
   draftId: string | null;
 }
@@ -120,6 +123,7 @@ export function parseDraftOutcome(v: unknown, isContact: (c: unknown) => c is He
       kind: "crisis",
       text: typeof v.text === "string" && v.text.trim().length > 0 ? v.text : null,
       contacts: Array.isArray(v.contacts) ? v.contacts.filter(isContact) : [],
+      note: helpNote(v.verified_by_operator, v.unverified_note),
       draftId: isUuid(v.draft_id) ? v.draft_id : null,
     };
   }

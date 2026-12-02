@@ -32,7 +32,7 @@ const CALLS: [Method, string, string, (a: Api) => Promise<unknown>][] = [
   ["reissueInvite", "POST", "/couple/invite", (a) => a.reissueInvite()],
   ["invite", "GET", `/invites/${"A".repeat(43)}`, (a) => a.invite("A".repeat(43))],
   ["acceptInvite", "POST", `/invites/${"A".repeat(43)}/accept`, (a) => a.acceptInvite("A".repeat(43))],
-  ["helpContacts", "GET", "/help/contacts", (a) => a.helpContacts()],
+  ["helpContacts", "GET", "/help", (a) => a.help()],
 ];
 
 describe("A8 р.2 · D2: 2xx с телом не по схеме — ApiError bad_response на каждом пути 1.5", () => {
@@ -198,7 +198,7 @@ describe("A8 р.2 · m-2: одновременные 401 — один повто
     const api = apiFor(server);
     await api.login();
     server.expireSession();
-    await Promise.all([api.me(), api.couple(), api.me(), api.couple(), api.helpContacts()]);
+    await Promise.all([api.me(), api.couple(), api.me(), api.couple(), api.help()]);
     expect(server.calls("POST", "/auth/telegram")).toHaveLength(2); // первый вход + один повторный
     expect(server.calls("GET", "/me")).toHaveLength(4);
     expect(server.calls("GET", "/couple")).toHaveLength(4);

@@ -22,6 +22,7 @@
  */
 import { ApiError, type Api, type ChatOutcome } from "../api/client";
 import type { AcceptedEvent } from "../api/chat";
+import { helpNote } from "../api/help";
 import { chatErrorText, errorText, limitUntilText } from "../api/messages";
 import type { ChatHistory, ChatMessage, HelpContact } from "../api/types";
 
@@ -90,6 +91,8 @@ export interface ChatItem {
   partial?: "streaming" | "interrupted" | "stopped";
   /** Кризисный ответ: контакты помощи показываются прямо под ним (ТЗ §9.3), и после нового открытия чата. */
   crisis?: HelpContact[];
+  /** У кризисного ответа — пометка «список помощи не проверен оператором» рядом с контактами (Б-110); `null` — нет. */
+  crisisNote?: string | null;
   /** Ключ идемпотентности реплики владельца (АР-51); `null` — запись без ключа (сохранена до миграции 0018). */
   cmid?: string | null;
   /** У ответа агента — id реплики владельца, на которую он отвечает (`reply_to`). */
@@ -260,8 +263,10 @@ export class ChatSession {
   private turn: Turn | null = null;
   /** Нужен перезапуск истории после 422 по курсору; подпись «загрузить заново» — когда он удастся (Б-62). */
   private restartPending = false;
-  /** Контакты помощи для кризисных ответов из истории (`crisis: true`; в истории их нет — `GET /help/contacts`). */
+  /** Контакты помощи для кризисных ответов из истории (`crisis: true`; в истории их нет — `GET /help`). */
   private contacts: HelpContact[] | null = null;
+  /** Пометка к ним (`helpNote` по ответу `GET /help`, Б-110). */
+  private contactsNote: string | null = null;
   private contactsLoading = false;
   /** id кризисных ответов из истории, которые ждут контактов (до этого — пустой список: экран покажет 112). */
   private readonly crisisWaiting = new Set<string>();
@@ -332,22 +337,27 @@ export class ChatSession {
   private item(m: ChatMessage): ChatItem {
     const it = fromServer(m);
     if (!m.crisis || m.author !== "agent") return it;
-    if (this.contacts) return { ...it, crisis: this.contacts };
+    if (this.contacts) return { ...it, crisis: this.contacts, crisisNote: this.contactsNote };
     this.crisisWaiting.add(m.id);
     return { ...it, crisis: [] };
   }
 
-  /** Кризисные ответы из истории ждут контактов — один запрос `GET /help/contacts`; не вышло — на экране 112. */
+  /** Кризисные ответы из истории ждут контактов — один запрос `GET /help`; не вышло — на экране 112. */
   private needContacts(): void {
     if (this.contacts || this.contactsLoading || this.crisisWaiting.size === 0) return;
     this.contactsLoading = true;
-    this.api.helpContacts().then(
-      (list) => {
+    this.api.help().then(
+      (help) => {
+        const list = help.contacts;
+        const note = helpNote(help.verified_by_operator, help.unverified_note);
         this.contactsLoading = false;
         this.contacts = list;
+        this.contactsNote = note;
         const waiting = new Set(this.crisisWaiting);
         this.crisisWaiting.clear();
-        this.set((s) => ({ items: s.items.map((it) => (it.id && waiting.has(it.id) ? { ...it, crisis: list } : it)) }));
+        this.set((s) => ({
+          items: s.items.map((it) => (it.id && waiting.has(it.id) ? { ...it, crisis: list, crisisNote: note } : it)),
+        }));
       },
       () => {
         this.contactsLoading = false;
@@ -395,7 +405,10 @@ export class ChatSession {
       used.add(mine.key);
       const merged: ChatItem = { ...sv, key: mine.key };
       if (mine.status) merged.status = mine.status.kind !== "sending" && answered.has(m.id) ? { kind: "answered" } : mine.status;
-      if (mine.crisis && mine.crisis.length > 0) merged.crisis = mine.crisis;
+      if (mine.crisis && mine.crisis.length > 0) {
+        merged.crisis = mine.crisis;
+        merged.crisisNote = mine.crisisNote ?? null;
+      }
       return merged;
     });
     const t = this.turn;
@@ -603,7 +616,7 @@ export class ChatSession {
         phase: "idle",
         items: [
           ...s.items.filter((it) => it.key !== replyKey && !(c.messageId && it.id === c.messageId)),
-          { key: c.messageId ?? replyKey, id: c.messageId, author: "agent", text, crisis: c.contacts, replyTo },
+          { key: c.messageId ?? replyKey, id: c.messageId, author: "agent", text, crisis: c.contacts, crisisNote: c.note, replyTo },
         ],
         live: `Ответ агента: ${text} Ниже — контакты помощи.`,
         outcome: this.next("crisis"),

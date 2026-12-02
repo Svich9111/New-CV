@@ -13,6 +13,7 @@ export type OnboardingRequest = Schemas["OnboardingRequest"];
 export type Couple = Schemas["Couple"];
 export type InviteCreated = Schemas["InviteCreated"];
 export type HelpContact = Schemas["HelpContact"];
+export type HelpContactList = Schemas["HelpContactList"];
 export type ApiErrorBody = Schemas["Error"];
 export type InvitePreview = Json<paths["/invites/{token}"]["get"]["responses"][200]>;
 export type AuthRequest = NonNullable<

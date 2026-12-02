@@ -7,6 +7,7 @@ import type {
   Draft,
   ExportText,
   HelpContact,
+  HelpContactList,
   InviteCreated,
   InvitePreview,
   Me,
@@ -60,6 +61,18 @@ export const CONTACTS: HelpContact[] = [
   },
 ];
 
+/** Пометка непроверенного списка — как в `backend/app/help_contacts.json` (Б-110). */
+export const HELP_NOTE = "Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.";
+
+/** Ответ `GET /help` по умолчанию: список не проверен оператором, как сейчас у сервера (АР-33, АР-60). */
+export const HELP: HelpContactList = { contacts: CONTACTS, verified_by_operator: false, unverified_note: HELP_NOTE };
+
+/** Тело `GET /help` с другими записями (признак и пометка — как у `HELP`). */
+export const helpBody = (contacts: unknown, flags: Partial<HelpContactList> = {}) => ({ ...HELP, ...flags, contacts });
+
+/** Проверенный список (после АР-33): пометки нет. */
+export const HELP_VERIFIED: HelpContactList = { contacts: CONTACTS, verified_by_operator: true, unverified_note: null };
+
 function err(code: string, message: string): ApiErrorBody {
   return { code, message };
 }
@@ -75,6 +88,8 @@ export class FakeServer {
     has_active_couple: false,
   };
   couple: Couple | null = null;
+  /** Ответ `GET /help`; признак и пометка те же — в `DraftCrisis` (событие `crisis` чата задаёт `crisis()`). */
+  help: HelpContactList = HELP;
   invites = new Map<string, InviteRow>();
   log: Logged[] = [];
   token: string | null = null;
@@ -153,6 +168,11 @@ export class FakeServer {
     return this.route(method, path, headers.get("Authorization"), body, url, init.signal ?? null);
   };
 
+  /** Признак проверки списка и пометка из `help` — для `DraftCrisis` (Б-110). */
+  private helpFlags(): Pick<HelpContactList, "verified_by_operator" | "unverified_note"> {
+    return { verified_by_operator: this.help.verified_by_operator, unverified_note: this.help.unverified_note };
+  }
+
   private route(method: string, path: string, auth: string | null, body: unknown, url: URL, signal: AbortSignal | null): Response {
     if (method === "POST" && path === "/auth/telegram") {
       const b = body as { init_data?: unknown };
@@ -161,7 +181,10 @@ export class FakeServer {
       const s: Session = { access_token: this.token, expires_in: 3600, me: { ...this.me } };
       return json(200, s);
     }
-    if (method === "GET" && path === "/help/contacts") return json(200, CONTACTS);
+    if (method === "GET" && path === "/help") return json(200, this.help, { "Cache-Control": "no-store" });
+    // Устаревший `GET /help/contacts` (Б-110) клиент не вызывает: заглушка его не знает — вызов виден в журнале и
+    // получает 404, а не список.
+    if (method === "GET" && path === "/help/contacts") return json(404, err("not_found", "Не найдено"));
 
     if (!this.token || auth !== `Bearer ${this.token}`) return json(401, err("unauthorized", "Нет сессии"));
 
@@ -628,7 +651,7 @@ export class FakeServer {
       const r = this.draftReplies.shift() ?? { kind: "draft" };
       if (r.kind === "status") return json(r.status, r.body);
       if (r.kind === "crisis") {
-        return json(200, { kind: "crisis", text: r.text ?? CRISIS_TEXT, contacts: r.contacts ?? CONTACTS, draft_id: null, ...(r.extra ?? {}) }, noStore);
+        return json(200, { kind: "crisis", text: r.text ?? CRISIS_TEXT, contacts: r.contacts ?? this.help.contacts, draft_id: null, ...this.helpFlags(), ...(r.extra ?? {}) }, noStore);
       }
       const d = this.addDraft({ reply_to_id: replyTo, ...(r.text !== undefined ? { text: r.text } : {}) });
       return json(201, d, noStore);
@@ -659,7 +682,7 @@ export class FakeServer {
       const r = this.draftReplies.shift() ?? { kind: "draft" };
       if (r.kind === "status") return json(r.status, r.body);
       if (r.kind === "crisis") {
-        return json(200, { kind: "crisis", text: r.text ?? CRISIS_TEXT, contacts: r.contacts ?? CONTACTS, draft_id: id, ...(r.extra ?? {}) }, noStore);
+        return json(200, { kind: "crisis", text: r.text ?? CRISIS_TEXT, contacts: r.contacts ?? this.help.contacts, draft_id: id, ...this.helpFlags(), ...(r.extra ?? {}) }, noStore);
       }
       const text = r.text ?? `Другой вариант ${row.version + 1}: мне важно, чтобы мы предупреждали друг друга об изменениях планов.`;
       if (text === row.text) return json(422, err("same_variant", "Другой вариант не получился — попробуйте уточнить пожелание"));
@@ -993,7 +1016,10 @@ export const delta = (text: string): SseStep => ({ event: "delta", data: { text 
 export function done(id?: string, suggest_draft = false): SseStep {
   return { event: "done", data: { message_id: id ?? `a0000000-0000-4000-8000-${String(++agentSeq).padStart(12, "0")}`, suggest_draft } };
 }
-export function crisis(text: string, opts: { replace?: boolean; contacts?: unknown; id?: string | null } = {}): SseStep {
+export function crisis(
+  text: string,
+  opts: { replace?: boolean; contacts?: unknown; id?: string | null; help?: Pick<HelpContactList, "verified_by_operator" | "unverified_note"> } = {},
+): SseStep {
   return {
     event: "crisis",
     data: {
@@ -1001,6 +1027,8 @@ export function crisis(text: string, opts: { replace?: boolean; contacts?: unkno
       text,
       replace: opts.replace ?? false,
       contacts: opts.contacts ?? CONTACTS,
+      verified_by_operator: (opts.help ?? HELP).verified_by_operator,
+      unverified_note: (opts.help ?? HELP).unverified_note,
     },
   };
 }

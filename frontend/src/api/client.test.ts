@@ -177,11 +177,11 @@ describe("Api — ошибки по контракту", () => {
     expect(server.log.at(-1)!.path).toBe("/invites/a%2Fb%3Fc");
   });
 
-  test("/help/contacts — публичный путь: без входа и без Authorization", async () => {
+  test("/help — публичный путь: без входа и без Authorization", async () => {
     const { server, api } = setup();
-    const list = await api.helpContacts();
-    expect(list[0].phone).toBe("112");
-    expect(server.calls("GET", "/help/contacts")[0].auth).toBeNull();
+    const list = await api.help();
+    expect(list.contacts[0].phone).toBe("112");
+    expect(server.calls("GET", "/help")[0].auth).toBeNull();
   });
 
   test("запросы без cookie и без кэша", async () => {
@@ -202,7 +202,7 @@ describe("Api — ошибки по контракту", () => {
   // D5 (A8, р.2): 204 — успех только там, где его объявляет контракт; у путей 1.5 его нет.
   test("ответ 204 на пути, где контракт его не объявляет, — ApiError bad_response", async () => {
     const api = new Api({ initData: () => INIT_DATA, fetch: async () => json(204) });
-    await expect(api.helpContacts()).rejects.toMatchObject({ status: 204, code: "bad_response" });
+    await expect(api.help()).rejects.toMatchObject({ status: 204, code: "bad_response" });
   });
 
   test("ответ 204 там, где контракт его объявляет (allowNoContent), — успех без чтения тела", async () => {
@@ -215,7 +215,7 @@ describe("Api — ошибки по контракту", () => {
     const api = new Api({ initData: () => INIT_DATA, fetch: async () => res });
     // Таких путей в 1.5 нет (например, POST /couple/leave — задача 2.x): флаг проверяется через закрытый вызов.
     const send = (api as unknown as { send: (m: string, p: string, o: object) => Promise<unknown> }).send.bind(api);
-    await expect(send("GET", "/help/contacts", { public: true, op: "help", allowNoContent: true })).resolves.toBeUndefined();
+    await expect(send("GET", "/help", { public: true, op: "help", allowNoContent: true })).resolves.toBeUndefined();
     expect(read).toBe(false);
   });
 });
@@ -247,13 +247,13 @@ describe("Api — срок ответа, вид ответа, общий вхо�
     }
   });
 
-  test("/help/contacts ждёт недолго (TIMEOUTS.help), остальные пути — TIMEOUTS.default", async () => {
+  test("/help ждёт недолго (TIMEOUTS.help), остальные пути — TIMEOUTS.default", async () => {
     expect(TIMEOUTS.help).toBeLessThan(TIMEOUTS.login);
     expect(TIMEOUTS.login).toBeLessThanOrEqual(TIMEOUTS.default);
     vi.useFakeTimers();
     try {
       const api = new Api({ initData: () => INIT_DATA, fetch: hanging() });
-      const p = caught(api.helpContacts());
+      const p = caught(api.help());
       await vi.advanceTimersByTimeAsync(TIMEOUTS.help);
       expect((await p).code).toBe("timeout");
     } finally {

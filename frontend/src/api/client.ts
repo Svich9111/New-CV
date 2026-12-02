@@ -10,6 +10,7 @@ import {
   type DraftResult,
 } from "./couple";
 import { isDateTime } from "./datetime";
+import { isHelpContactList } from "./help";
 import { isMemoryList } from "./memory";
 import { errorText, type Op } from "./messages";
 import type {
@@ -24,6 +25,7 @@ import type {
   Draft,
   ExportText,
   HelpContact,
+  HelpContactList,
   InviteCreated,
   InvitePreview,
   Me,
@@ -111,7 +113,7 @@ export interface ChatSendOptions {
 
 interface RequestOptions {
   body?: unknown;
-  /** Публичный путь без сессии (`security: []`): вход, `/help/contacts`. */
+  /** Публичный путь без сессии (`security: []`): вход, `/help`. */
   public?: boolean;
   /** Операция — для текста ошибки (общие коды контракта значат разное на разных путях). */
   op: Op;
@@ -198,8 +200,9 @@ const checks = {
   inviteCreated: (v: unknown) => isObject(v) && isStr(v.couple_id) && isStr(v.link) && isDateTime(v.expires_at),
   // `inviter_name` обязателен и бывает `null` (имя не указано) — но не объектом и не числом (A8-1.5-D8).
   invitePreview: (v: unknown) => isObject(v) && "inviter_name" in v && strOrNull(v.inviter_name) && isDateTime(v.expires_at),
-  // Сам список — массив; отдельные записи проверяет экран «Помощь» (`isHelpContact`) и отбрасывает неверные.
-  helpContacts: (v: unknown) => Array.isArray(v),
+  // Обёртка `HelpContactList` — строго (`isHelpContactList`); отдельные записи проверяет экран «Помощь»
+  // (`isHelpContact`) и отбрасывает неверные.
+  help: isHelpContactList,
   chatHistory: isChatHistory,
   memoryList: isMemoryList,
 };
@@ -312,12 +315,16 @@ export class Api {
     });
   }
 
-  helpContacts(): Promise<HelpContact[]> {
-    return this.call<HelpContact[]>("GET", "/help/contacts", {
+  /**
+   * Контакты помощи и признак проверки списка оператором (`GET /help`, Б-110). Ответ не по контракту — `ApiError`
+   * `bad_response`: экран покажет запасной 112. Устаревший `GET /help/contacts` клиент не вызывает.
+   */
+  help(): Promise<HelpContactList> {
+    return this.call<HelpContactList>("GET", "/help", {
       public: true,
       op: "help",
       timeoutMs: this.timeouts.help,
-      check: checks.helpContacts,
+      check: checks.help,
     });
   }
 

@@ -89,7 +89,7 @@ describe("Не доставлено — причина подписью (АР-44
       expect(help.querySelectorAll(".crisis__text")).toHaveLength(blocks.length);
       for (const phrase of FORBIDDEN) expect(li).not.toHaveTextContent(phrase);
       expect(await within(help).findByRole("link", { name: "112" })).toHaveAttribute("href", "tel:112");
-      await waitFor(() => expect(r.server.calls("GET", "/help/contacts")).toHaveLength(1));
+      await waitFor(() => expect(r.server.calls("GET", "/help")).toHaveLength(1));
       // Ошибка и «не доставлено» — нейтрально: без красной линии карточки партнёра.
       expect(li.querySelector(".partner-card")).toBeNull();
     });
@@ -182,7 +182,7 @@ describe("Не доставлено: safety — ровно набор блоко
       expect(tel).toHaveAttribute("href", "tel:112");
       const last = help.querySelectorAll(".crisis__text")[c.blocks.length - 1];
       expect(last.compareDocumentPosition(tel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      await waitFor(() => expect(r.server.calls("GET", "/help/contacts")).toHaveLength(1));
+      await waitFor(() => expect(r.server.calls("GET", "/help")).toHaveLength(1));
     });
   }
 

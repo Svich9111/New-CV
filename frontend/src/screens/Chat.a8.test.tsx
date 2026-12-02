@@ -336,7 +336,7 @@ describe("A8 2.2 — уход в «Помощь» в разные моменты
 });
 
 describe("A8 2.2 — кризис: контакты сразу (ТЗ §9.3)", () => {
-  test("контакты из события — сразу, без запроса /help/contacts; 112 добавлен, если его нет", async () => {
+  test("контакты из события — сразу, без запроса /help; 112 добавлен, если его нет", async () => {
     const server = pairedServer();
     const other = [{ name: "Телефон доверия", phone: "8 800 000-00-00", description: "Выдуманный номер.", round_the_clock: true }];
     server.reply({ steps: [crisis("Ответ протокола.", { contacts: other })] });
@@ -345,7 +345,7 @@ describe("A8 2.2 — кризис: контакты сразу (ТЗ §9.3)", ()
     const block = await screen.findByRole("region", { name: "Контакты помощи" });
     const links = within(block).getAllByRole("link").map((a) => a.getAttribute("href"));
     expect(links).toEqual(["tel:88000000000", "tel:112"]);
-    expect(server.calls("GET", "/help/contacts")).toHaveLength(0);
+    expect(server.calls("GET", "/help")).toHaveLength(0);
     expect(r.tg!.haptics).not.toContain("notify:error");
   });
 

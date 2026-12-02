@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { act, screen } from "@testing-library/react";
 import { TIMEOUTS } from "../api/client";
 import { POLL_MS } from "../screens/Invite";
-import { FakeServer, PARTNER_TOKEN } from "../test/fakeApi";
+import { FakeServer, PARTNER_TOKEN, helpBody } from "../test/fakeApi";
 import { fakeTelegram } from "../test/fakeTelegram";
 import { heading, renderApp, type Rendered } from "../test/renderApp";
 import type { TelegramWebApp } from "../telegram/webapp";
@@ -236,10 +236,10 @@ describe("A8 р.2 · D2: 2xx не по схеме в интерфейсе (ТЗ 
   // A8-1.5-D7 (р.2): «Помощь» проверяет у записи только name и phone; description другого типа (объект)
   // роняет отрисовку. Граница ошибок показывает «Что-то пошло не так», но её «Помощь» снова грузит тот же
   // список и снова падает — экран «Помощь» с номером-ссылкой 112 недостижим (есть только текст «звони 112»).
-  it("A8-1.5-D7: /help/contacts с description-объектом — «Помощь» открывается, 112 ссылкой", async () => {
+  it("A8-1.5-D7: /help с description-объектом — «Помощь» открывается, 112 ссылкой", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const server = new FakeServer();
-    server.inject("GET", "/help/contacts", 200, [{ name: "A", phone: "112", description: { x: 1 }, round_the_clock: true }], undefined, 10);
+    server.inject("GET", "/help", 200, helpBody([{ name: "A", phone: "112", description: { x: 1 }, round_the_clock: true }]), undefined, 10);
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());
@@ -250,7 +250,7 @@ describe("A8 р.2 · D2: 2xx не по схеме в интерфейсе (ТЗ 
   // Факт по D7 обращён A4 (р.3) под исправление: запись не по схеме отброшена, «Помощь» не падает, 112 ссылкой.
   test("D7 исправлен: description-объект — запись отброшена, запасного экрана нет, ровно одна ссылка tel:112", async () => {
     const server = new FakeServer();
-    server.inject("GET", "/help/contacts", 200, [{ name: "A", phone: "112", description: { x: 1 }, round_the_clock: true }], undefined, 10);
+    server.inject("GET", "/help", 200, helpBody([{ name: "A", phone: "112", description: { x: 1 }, round_the_clock: true }]), undefined, 10);
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());
@@ -278,15 +278,15 @@ describe("A8 р.2 · D2: 2xx не по схеме в интерфейсе (ТЗ 
     await toOnboarding(r);
   });
 
-  test("/help/contacts: name/phone не строки, пустой phone — записи отброшены, остаётся 112", async () => {
+  test("/help: name/phone не строки, пустой phone — записи отброшены, остаётся 112", async () => {
     const server = new FakeServer();
-    server.inject("GET", "/help/contacts", 200, [
+    server.inject("GET", "/help", 200, helpBody([
       { name: 1, phone: "8-800", description: "x", round_the_clock: true },
       { name: "B", phone: "", description: "x", round_the_clock: true },
       { name: "C", phone: null, description: "x", round_the_clock: true },
       null,
       "строка",
-    ]);
+    ]));
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());

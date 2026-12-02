@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { FakeServer, PARTNER_TOKEN } from "../test/fakeApi";
+import { FakeServer, PARTNER_TOKEN, helpBody } from "../test/fakeApi";
 import { fakeTelegram, INIT_DATA } from "../test/fakeTelegram";
 import { heading, renderApp, type Rendered } from "../test/renderApp";
 
@@ -209,9 +209,9 @@ describe("A8 · HTML и скрипты в полях ответа сервера
 
   test("контакты помощи с HTML и javascript: в телефоне — текст, href только tel: из цифр", async () => {
     const server = new FakeServer();
-    server.inject("GET", "/help/contacts", 200, [
+    server.inject("GET", "/help", 200, helpBody([
       { name: EVIL, phone: "javascript:alert(1)//112", description: EVIL, round_the_clock: false },
-    ]);
+    ]));
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());
@@ -396,7 +396,7 @@ describe("A8 · согласия и 18+ нельзя обойти (ФТ-02, ТЗ
   });
 });
 
-describe("A8 · «Помощь» на каждом экране и при недоступном /help/contacts (ТЗ §9.3)", () => {
+describe("A8 · «Помощь» на каждом экране и при недоступном /help (ТЗ §9.3)", () => {
   async function openHelp(r: Rendered) {
     await r.user.click(helpLink());
     expect(await heading("Помощь")).toBeInTheDocument();
@@ -449,21 +449,21 @@ describe("A8 · «Помощь» на каждом экране и при нед
   });
 
   for (const [label, make] of [
-    ["500", (s: FakeServer) => s.inject("GET", "/help/contacts", 500)],
-    ["404", (s: FakeServer) => s.inject("GET", "/help/contacts", 404, { code: "not_found", message: "x" })],
-    ["пустой список", (s: FakeServer) => s.inject("GET", "/help/contacts", 200, [])],
+    ["500", (s: FakeServer) => s.inject("GET", "/help", 500)],
+    ["404", (s: FakeServer) => s.inject("GET", "/help", 404, { code: "not_found", message: "x" })],
+    ["пустой список", (s: FakeServer) => s.inject("GET", "/help", 200, helpBody([]))],
     [
       "обрыв связи",
       (s: FakeServer) => {
         const base = s.fetch;
         s.fetch = async (i, init) => {
-          if (String(i).endsWith("/help/contacts")) throw new TypeError("Failed to fetch");
+          if (String(i).endsWith("/help")) throw new TypeError("Failed to fetch");
           return base(i, init);
         };
       },
     ],
   ] as const) {
-    test(`/help/contacts: ${label} — запасной 112`, async () => {
+    test(`/help: ${label} — запасной 112`, async () => {
       const server = new FakeServer();
       make(server);
       const r = renderApp({ server });
@@ -473,10 +473,10 @@ describe("A8 · «Помощь» на каждом экране и при нед
   }
 
   // Факт обращён после исправления D1 (A4, р.1): раньше здесь фиксировалось, что 112 во время загрузки нет.
-  test("/help/contacts повис — пока загрузка, запасной 112 уже на экране", async () => {
+  test("/help повис — пока загрузка, запасной 112 уже на экране", async () => {
     const server = new FakeServer();
     const base = server.fetch;
-    server.fetch = (i, init) => (String(i).endsWith("/help/contacts") ? new Promise<Response>(() => undefined) : base(i, init));
+    server.fetch = (i, init) => (String(i).endsWith("/help") ? new Promise<Response>(() => undefined) : base(i, init));
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(helpLink());
@@ -486,18 +486,18 @@ describe("A8 · «Помощь» на каждом экране и при нед
   });
 
   // A8-1.5-D2 (в интерфейсе) фиксируется на уровне клиента (client.a8.test.ts): 200 text/html на
-  // /help/contacts → null → Help.tsx бросает в then, 112 не показывается. Здесь не воспроизводится,
+  // /help → null → Help.tsx бросает в then, 112 не показывается. Здесь не воспроизводится,
   // потому что необработанное отклонение валит прогон vitest; проверено вручную в Chromium (отчёт).
 });
 
 describe("A8 · вне Telegram и старый клиент (< 6.1)", () => {
-  test("вне Telegram: ни одного запроса, кроме /help/contacts по запросу человека", async () => {
+  test("вне Telegram: ни одного запроса, кроме /help по запросу человека", async () => {
     const r = renderApp({ tg: null });
     await heading("Открой в Telegram");
     expect(r.server.log).toHaveLength(0);
     await r.user.click(helpLink());
     await screen.findByRole("link", { name: "112" });
-    expect(r.server.log.map((l) => l.path)).toEqual(["/help/contacts"]);
+    expect(r.server.log.map((l) => l.path)).toEqual(["/help"]);
     expect(document.documentElement.dataset.theme).toBeUndefined();
   });
 

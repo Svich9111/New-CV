@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { isHelpContact, type Api } from "../api/client";
+import { helpNote } from "../api/help";
 import type { HelpContact } from "../api/types";
 import { Heading } from "../ui/Heading";
 import { Loading, Notice } from "../ui/Notice";
@@ -40,23 +41,34 @@ export function helpList(list: unknown): HelpContact[] {
   return ok.some((c) => digits(c.phone) === "112") ? ok : [...ok, ...FALLBACK];
 }
 
-/** Список контактов помощи: номера ссылками `tel:`, 112 есть всегда (`helpList`). */
-export function HelpContacts({ contacts }: { contacts: unknown }) {
+/**
+ * Список контактов помощи: номера ссылками `tel:`, 112 есть всегда (`helpList`). `note` — пометка сервера «список
+ * не проверен оператором» (Б-110, `helpNote`): спокойная информационная плашка сразу под списком — сам список и 112
+ * остаются на месте, пометка ничего не заменяет и не скрывает. Не красная (ТЗ §8): смысл передаёт текст.
+ */
+export function HelpContacts({ contacts, note = null }: { contacts: unknown; note?: string | null }) {
   return (
-    <ul className="contacts">
-      {helpList(contacts).map((c) => (
-        <li key={c.name + "\u0000" + c.phone} className="contact">
-          <div>{c.name}</div>
-          <a className="contact__phone" href={tel(c.phone)}>
-            {c.phone}
-          </a>
-          <div className="small muted">
-            {c.description}
-            {c.round_the_clock ? " Круглосуточно." : ""}
-          </div>
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className="contacts">
+        {helpList(contacts).map((c) => (
+          <li key={c.name + "\u0000" + c.phone} className="contact">
+            <div>{c.name}</div>
+            <a className="contact__phone" href={tel(c.phone)}>
+              {c.phone}
+            </a>
+            <div className="small muted">
+              {c.description}
+              {c.round_the_clock ? " Круглосуточно." : ""}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {note && (
+        <div className="help-note" data-help-note>
+          <Notice>{note}</Notice>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -66,15 +78,17 @@ export function HelpContacts({ contacts }: { contacts: unknown }) {
  */
 export function Help({ api }: { api: Api }) {
   const [contacts, setContacts] = useState<HelpContact[]>(FALLBACK);
+  const [note, setNote] = useState<string | null>(null);
   const [status, setStatus] = useState<"loading" | "loaded" | "failed">("loading");
 
   useEffect(() => {
     let alive = true;
     api
-      .helpContacts()
+      .help()
       .then((list) => {
         if (!alive) return;
-        setContacts(helpList(list));
+        setContacts(helpList(list.contacts));
+        setNote(helpNote(list.verified_by_operator, list.unverified_note));
         setStatus("loaded");
       })
       .catch(() => {
@@ -101,7 +115,7 @@ export function Help({ api }: { api: Api }) {
       {status === "failed" && (
         <Notice>Не получилось загрузить полный список. Вот номер, по которому помогут всегда.</Notice>
       )}
-      <HelpContacts contacts={contacts} />
+      <HelpContacts contacts={contacts} note={note} />
       <p className="small muted">Контакты помощи доступны всегда, даже без подписки.</p>
 
       <h2>Правила</h2>

@@ -13,7 +13,7 @@ describe("Помощь (ТЗ §9.3, §9.4) — доступна всегда", (
   });
 
   test("сервер недоступен — запасной номер 112 и пояснение", async () => {
-    const server = new FakeServer().inject("GET", "/help/contacts", 500);
+    const server = new FakeServer().inject("GET", "/help", 500);
     const r = renderApp({ server });
     await heading("Твой личный агент");
     await r.user.click(screen.getByRole("button", { name: /Помощь/ }));
