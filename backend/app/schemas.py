@@ -345,11 +345,15 @@ class HelpContact(BaseModel):
 
 
 class HelpContactList(BaseModel):
-    """`GET /help` (Б-110): контакты и признак проверки списка оператором с пометкой."""
+    """`GET /help` (Б-110): контакты и признак проверки списка оператором с пометкой.
+    Ограничения повторяют контракт (`additionalProperties: false`, `minLength`/`maxLength`
+    пометки; ревью MINOR-5): тело проверяется на каждом запросе."""
+
+    model_config = ConfigDict(extra="forbid")
 
     contacts: list[HelpContact] = Field(min_length=1)
     verified_by_operator: bool
-    unverified_note: str | None
+    unverified_note: str | None = Field(min_length=1, max_length=300)
 
 
 # --- Память агента (задача 2.4, этап 2; контракт `/memory`, MemoryItem) --------------------

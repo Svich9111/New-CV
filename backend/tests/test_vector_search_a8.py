@@ -1,5 +1,5 @@
 """2.0v, A8: независимая проверка векторного поиска в БД (миграция 0008, АР-35), перевода слоя
-доступа (A3) и публичного `/help/contacts` (A2).
+доступа (A3) и публичного `/help` (A2; Б-110 — прежний `/help/contacts` удалён).
 
 Данные заводит суперпользователь; проверки — под ролями, как в приложении: `feelings_app` через
 `user_scope`, `feelings_api` без `SET ROLE`, `feelings_worker`/`feelings_admin` — `SET LOCAL ROLE`.
@@ -34,7 +34,7 @@ from app.ai.embeddings import EmbeddingError, HashingEmbedder, to_pgvector
 from app.config import Settings, get_settings
 from app.core import crypto
 from app.db import user_scope
-from app.help import help_contacts
+from app.help import help_contacts, help_status
 from app.main import app
 from app.repositories import chat as chat_repo
 from app.repositories import knowledge as kb_repo
@@ -963,7 +963,7 @@ async def test_hashing_embedder_model_name_fits() -> None:
     assert math.isfinite(sum((await HashingEmbedder().embed(["деньги"]))[0]))
 
 
-# =============================================================== 7. /help/contacts публичный
+# =============================================================== 7. /help публичный
 
 
 @pytest.fixture
@@ -1014,18 +1014,21 @@ async def test_help_contacts_public(http: httpx.AsyncClient, engine: AsyncEngine
     ]
     bodies = []
     for h in headers_list:
-        r = await http.get("/api/v1/help/contacts", headers=h)
+        r = await http.get("/api/v1/help", headers=h)
         assert r.status_code == 200, (h, r.text)
         assert r.headers["cache-control"] == "no-store"
         assert str(tg) not in r.text and uid not in r.text and "Удалённая" not in r.text
         bodies.append(r.json())
     assert all(b == bodies[0] for b in bodies)
-    assert bodies[0] == help_contacts()
+    assert bodies[0] == {"contacts": help_contacts(), **help_status()}
+    # Б-110: прежний путь удалён — 404 при любом заголовке.
+    for h in headers_list:
+        assert (await http.get("/api/v1/help/contacts", headers=h)).status_code == 404
     # Без БД: контакты отдаются, даже если сессии БД нет.
     saved, app.state.sessionmaker = app.state.sessionmaker, None
     try:
-        r = await http.get("/api/v1/help/contacts")
-        assert r.status_code == 200
+        r = await http.get("/api/v1/help")
+        assert r.status_code == 200 and r.json()["contacts"] == help_contacts()
     finally:
         app.state.sessionmaker = saved
 

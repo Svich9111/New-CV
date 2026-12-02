@@ -37,7 +37,7 @@ FT_ENDPOINTS = {
     "ФТ-11": ("get", "/couple/messages"),
     "ФТ-13": ("delete", "/memory/{memory_id}"),
     "ФТ-15": ("post", "/admin/kb/documents"),
-    "ФТ-17": ("get", "/help/contacts"),
+    "ФТ-17": ("get", "/help"),  # Б-110: прежний `/help/contacts` удалён
     "ФТ-19": ("get", "/couple/subscription"),  # 4.4: подписка — свойство пары
     "ФТ-20": ("get", "/admin/metrics"),
     "ФТ-21": ("delete", "/me"),
@@ -57,12 +57,11 @@ def test_only_auth_and_health_are_public() -> None:
         for m, op in ops.items()
         if isinstance(op, dict) and op.get("security") == []
     ]
-    # /help/contacts — публичный (Б-58, задача 2.0v): помощь доступна и без сессии (ТЗ §9.3);
-    # /help — тот же список с пометкой о проверке (Б-110), тоже публичный.
+    # /help — публичный (Б-58, задача 2.0v): помощь доступна и без сессии (ТЗ §9.3); список с
+    # пометкой о проверке (Б-110). Прежний `/help/contacts` удалён (Б-110).
     assert sorted(public) == [
         ("get", "/health"),
         ("get", "/help"),
-        ("get", "/help/contacts"),
         ("post", "/auth/telegram"),
     ]
 
@@ -133,9 +132,8 @@ SERVED_STATUSES = {
     ("post", "/chat/messages"): {"200", "401", "403", "409", "422", "429"},
     ("get", "/chat/messages"): {"200", "401", "403", "422"},
     # АР-33 (app/api/help.py): без онбординга и подписки; с 2.0v — и без сессии (`security: []`,
-    # Б-58), 401 не отдаётся.
-    ("get", "/help/contacts"): {"200"},
-    ("get", "/help"): {"200"},  # Б-110: тот же публичный путь с пометкой о проверке списка
+    # Б-58), 401 не отдаётся. Б-110: список с пометкой о проверке; `/help/contacts` удалён.
+    ("get", "/help"): {"200"},
     # 2.4 этап 2 (app/api/memory.py, tests/test_memory_api.py; АР-36): без онбординга (АР-17,
     # АР-25) — 403 нет; 401 — вход по общей схеме bearer, 422 у GET — неверный `type`.
     ("get", "/memory"): {"200", "401", "422"},
@@ -189,11 +187,13 @@ def test_memory_declares_401_and_422() -> None:
 def test_help_contacts_is_public_in_contract() -> None:
     """Б-58 (задача 2.0v): контакты помощи доступны без сессии — путь публичный, 401/403 не
     объявлены (ТЗ §9.3 «всегда»; прежний страж `test_help_contacts_declares_401` снят).
-    Б-110: то же для `GET /help` (список с пометкой о проверке)."""
-    for path in ("/help/contacts", "/help"):
-        op = _spec()["paths"][path]["get"]
-        assert op["security"] == [], path
-        assert set(op["responses"]) == {"200"}, path
+    Б-110: путь — `GET /help` (список с пометкой о проверке); прежнего `/help/contacts` в
+    контракте нет."""
+    paths = _spec()["paths"]
+    op = paths["/help"]["get"]
+    assert op["security"] == []
+    assert set(op["responses"]) == {"200"}
+    assert "/help/contacts" not in paths
 
 
 async def test_help_contacts_served_without_session() -> None:
@@ -201,11 +201,10 @@ async def test_help_contacts_served_without_session() -> None:
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         for headers in ({}, {"Authorization": "Bearer nope"}):
-            resp = await client.get("/api/v1/help/contacts", headers=headers)
-            assert resp.status_code == 200, (headers, resp.status_code)
-            assert resp.json() == help_contacts()
-            assert resp.headers["Cache-Control"] == "no-store"
-            full = await client.get("/api/v1/help", headers=headers)  # Б-110
+            # Б-110: прежний путь удалён — 404 и без, и с токеном.
+            old = await client.get("/api/v1/help/contacts", headers=headers)
+            assert old.status_code == 404, (headers, old.status_code)
+            full = await client.get("/api/v1/help", headers=headers)
             assert full.status_code == 200, (headers, full.status_code)
             assert full.json() == {"contacts": help_contacts(), **help_status()}
             assert full.headers["Cache-Control"] == "no-store"

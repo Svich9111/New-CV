@@ -355,7 +355,7 @@ async def test_send_vs_couple_end(other: str, w: W) -> None:
 
 
 async def test_crisis_draft(w: W) -> None:
-    """§9.3, АР-40: кризис при создании — 200 `DraftCrisis` (контакты = `/help/contacts`,
+    """§9.3, АР-40: кризис при создании — 200 `DraftCrisis` (контакты = `GET /help`,
     `draft_id` null), при «другом варианте» — прежний черновик не изменён (`draft_id` — его id);
     событие в `safety_events` (только тип); черновик при создании не записан."""
     a = w.anna

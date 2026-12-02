@@ -167,7 +167,7 @@ async def test_help_hint_phones_come_from_contacts_file(
     w: World,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """АР-33/34: номера в подсказке — из того же списка, что `GET /help/contacts` (не зашиты)."""
+    """АР-33/34: номера в подсказке — из того же списка, что `GET /help` (не зашиты)."""
     other = parse_help_contacts(
         '{"verified_by_operator": false, "unverified_note": "Уточняется.", "contacts": ['
         '{"name": "A", "phone": "8-800-A8", "description": "d"},'

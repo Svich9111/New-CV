@@ -125,7 +125,8 @@ def test_contract_note_fields_are_the_same_everywhere() -> None:
     assert help_op["responses"]["200"]["content"]["application/json"]["schema"] == {
         "$ref": "#/components/schemas/HelpContactList"
     }
-    assert SPEC["paths"]["/help/contacts"]["get"]["deprecated"] is True
+    # Прежний путь без пометки удалён из контракта после перехода клиента (Б-110).
+    assert "/help/contacts" not in SPEC["paths"]
 
 
 # --------------------------------------------------------------------------- GET /help
@@ -143,11 +144,13 @@ async def test_get_help_public_with_note() -> None:
             "unverified_note": NOTE,
         }
         assert INTERNAL_NOTE not in resp.text and '"note"' not in resp.text
-    # Прежний путь не изменился: массив тех же записей (совместимость с клиентом).
+    # Прежний путь удалён (Б-110): клиент берёт `GET /help`; 404 без списка и без пометки.
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         old = await client.get("/api/v1/help/contacts")
-    assert old.json() == help_contacts() == body["contacts"]
+    assert old.status_code == 404
+    assert NOTE not in old.text and '"phone"' not in old.text
+    assert body["contacts"] == help_contacts()
 
 
 async def test_get_help_verified_has_no_note(monkeypatch: pytest.MonkeyPatch) -> None:

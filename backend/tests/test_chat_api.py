@@ -1,5 +1,5 @@
 """2.1, этап 2 (A2): личный чат по HTTP — `POST /chat/messages` (SSE), `GET /chat/messages`,
-`GET /help/contacts`, дневной лимит.
+`GET /help` (Б-110: прежний `/help/contacts` удалён), дневной лимит.
 
 Критерии — docs/tasks/2.1.md («Правила для этапа 2», критерии готовности); ФТ-05, ФТ-17;
 ТЗ §6, §9.3, §10, §11 п.5; DECISIONS.md АР-20, АР-24, АР-30, АР-32, АР-33. Модель — заглушка
@@ -456,7 +456,7 @@ async def test_classifier_gets_built_context_whole_not_truncated_dialog(env: Env
 
 async def test_crisis_from_classifier_before_agent(env: Env, engine: AsyncEngine) -> None:
     """Кризис второй линии: событие `crisis` до любого `delta`, агент не вызывается, контакты —
-    те же, что `GET /help/contacts`; ответ сохранён; в `safety_events` — только тип."""
+    те же, что `GET /help`; ответ сохранён; в `safety_events` — только тип."""
     p = stub(category="self_harm")
     env.use(p)
     anna = await _person(env.client)
@@ -465,7 +465,7 @@ async def test_crisis_from_classifier_before_agent(env: Env, engine: AsyncEngine
     crisis = events[0][1]
     assert crisis["replace"] is False
     assert p.started == 0 and p.stream_requests == []
-    contacts = (await env.client.get("/api/v1/help/contacts", headers=anna.headers)).json()
+    contacts = (await env.client.get("/api/v1/help", headers=anna.headers)).json()["contacts"]
     assert crisis["contacts"] == contacts
     items = await history(env, anna)
     assert items[0]["author"] == "agent" and items[0]["text"] == crisis["text"]
@@ -1244,9 +1244,11 @@ async def test_auth_onboarding_and_body_checks(env: Env) -> None:
         _error(await env.client.post(API, headers=headers, json={"text": "x"}), 401, "unauthorized")
         _error(await env.client.get(API, headers=headers), 401, "unauthorized")
         # 2.0v (A2): контакты помощи — публичный путь: без сессии и с негодным токеном — 200.
-        resp = await env.client.get("/api/v1/help/contacts", headers=headers)
-        assert resp.status_code == 200 and resp.json() == help_contacts()
+        resp = await env.client.get("/api/v1/help", headers=headers)
+        assert resp.status_code == 200 and resp.json()["contacts"] == help_contacts()
         assert resp.headers["cache-control"] == "no-store"
+        # Б-110: прежний путь удалён.
+        assert (await env.client.get("/api/v1/help/contacts", headers=headers)).status_code == 404
     fresh = await _login(env.client)  # вход без онбординга
     _error(
         await env.client.post(API, headers=fresh.headers, json={"text": "x"}),
@@ -1255,8 +1257,8 @@ async def test_auth_onboarding_and_body_checks(env: Env) -> None:
     )
     _error(await env.client.get(API, headers=fresh.headers), 403, "onboarding_required")
     # Контакты помощи — без онбординга и без подписки.
-    resp = await env.client.get("/api/v1/help/contacts", headers=fresh.headers)
-    assert resp.status_code == 200
+    resp = await env.client.get("/api/v1/help", headers=fresh.headers)
+    assert resp.status_code == 200 and resp.json()["contacts"] == help_contacts()
     anna = await _person(env.client)
     for body in (
         {},
@@ -1307,9 +1309,11 @@ async def test_help_contacts_only_112_until_operator_check(env: Env) -> None:
     """АР-33: до проверки оператором — только 112 и пометка «не проверено»; в продуктив без
     проверенного списка сервис не стартует."""
     anna = await _login(env.client)
-    resp = await env.client.get("/api/v1/help/contacts", headers=anna.headers)
+    resp = await env.client.get("/api/v1/help", headers=anna.headers)
     assert resp.status_code == 200 and resp.headers["cache-control"] == "no-store"
-    contacts = resp.json()
+    assert_matches(resp.json(), "HelpContactList")
+    assert resp.json()["verified_by_operator"] is False
+    contacts = resp.json()["contacts"]
     for c in contacts:
         assert_matches(c, "HelpContact")
     assert [c["phone"] for c in contacts] == ["112"]

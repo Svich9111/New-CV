@@ -338,7 +338,7 @@ async def browse(
     правка, «не отправлять», «другой вариант», «Отправить» (404); чужая память — удаление (404).
     Ни одна попытка по чужому id не доходит до модели (``rec`` — модели этого человека)."""
     for path in ("/me", "/couple", "/couple/messages", "/memory", "/chat/messages", "/me/export",
-                 "/couple/subscription", "/help/contacts"):  # fmt: skip
+                 "/couple/subscription", "/help"):  # fmt: skip
         await env.req(p, "GET", path)
     for mid in messages:
         await env.req(p, "GET", f"/couple/messages/{mid}/original")

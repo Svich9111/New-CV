@@ -1,5 +1,6 @@
-"""2.1 этап 2, A8: независимая проверка `POST/GET /chat/messages` (SSE), `GET /help/contacts`,
-дневного лимита (коммит 9e5ec8c; контракт `/chat/messages`, `/help/contacts`; АР-30, АР-32, АР-33).
+"""2.1 этап 2, A8: независимая проверка `POST/GET /chat/messages` (SSE), `GET /help` (Б-110:
+прежний `/help/contacts` удалён), дневного лимита (коммит 9e5ec8c; контракт `/chat/messages`,
+`/help`; АР-30, АР-32, АР-33).
 
 Хелперы исполнителя (`tests/test_chat_api.py`) не используются. Вход — по initData, онбординг —
 по HTTP; модель — своя заглушка `FakeModel` (tests/test_chat_a8.py), сеть к OpenRouter не нужна.
@@ -490,7 +491,7 @@ def assert_crisis(evs: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
 
 async def test_crisis_before_agent(w: World, engine: AsyncEngine) -> None:
     """ТЗ §9.3, АР-30: кризис от классификатора — до агента (агент не вызывается), `crisis` без
-    `delta`, `replace=false`, контакты = `GET /help/contacts`; сохранена реплика с текстом
+    `delta`, `replace=false`, контакты = `GET /help`; сохранена реплика с текстом
     протокола; `safety_events` — только тип (столбцы id, user_id, type, created_at)."""
     w.clf.verdict = CRISIS
     anna = await enter(w, "Анна")
@@ -510,8 +511,8 @@ async def test_crisis_before_agent(w: World, engine: AsyncEngine) -> None:
         engine, "SELECT type::text FROM safety_events WHERE user_id = :u", u=anna.uid
     )
     assert [e[0] for e in events_] == ["self_harm"]
-    r = await w.http.get(f"{V1}/help/contacts", headers=anna.h)
-    assert r.json() == data["contacts"]
+    r = await w.http.get(f"{V1}/help", headers=anna.h)
+    assert r.json()["contacts"] == data["contacts"]
 
 
 async def test_crisis_from_agent(w: World, engine: AsyncEngine) -> None:
@@ -1037,13 +1038,16 @@ async def test_isolation_partner_ex_outsider(w: World, engine: AsyncEngine) -> N
 
 
 async def test_help_contacts_without_onboarding(w: World) -> None:
-    """ФТ-17, ТЗ §9.3, §11 п.5, АР-33: `GET /help/contacts` — без онбординга (и без подписки),
-    `no-store`, по схеме `HelpContact`, не меньше одной записи; тот же список, что в `crisis`."""
+    """ФТ-17, ТЗ §9.3, §11 п.5, АР-33: `GET /help` — без онбординга (и без подписки),
+    `no-store`, по схеме `HelpContactList` (записи — `HelpContact`), не меньше одной записи; тот
+    же список, что в `crisis`. Б-110: прежний `/help/contacts` — 404."""
     raw = await enter(w, "Без", onboard=False)
-    r = await w.http.get(f"{V1}/help/contacts", headers=raw.h)
+    r = await w.http.get(f"{V1}/help", headers=raw.h)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
-    body = r.json()
+    assert_matches(r.json(), "HelpContactList")
+    body = r.json()["contacts"]
     assert body == help_contacts() and len(body) >= 1
+    assert (await w.http.get(f"{V1}/help/contacts", headers=raw.h)).status_code == 404
     for item in body:
         assert_matches(item, "HelpContact")
     assert any(c["phone"] == "112" for c in body)
@@ -1062,8 +1066,8 @@ def test_help_contacts_marked_unverified_and_copy_safe() -> None:
         HELP_CONTACTS.contacts
     )
     for bad in ('{"contacts": []}', '{"contacts": [{"name": "", "phone": "1", "description": "d"}]}',
-                '{"contacts": [{"name": "n", "phone": "1"}]}', "[]",
-                '{"contacts": [{"name": "n", "phone": "1", "description": "d", '
+                '{"contacts": [{"name": "n", "phone": "112"}]}', "[]",
+                '{"contacts": [{"name": "n", "phone": "112", "description": "d", '
                 '"round_the_clock": "yes"}]}'):  # fmt: skip
         with pytest.raises(ConfigError):
             parse_help_contacts(bad)
@@ -1077,7 +1081,7 @@ def test_start_outside_dev_without_verified_list_refused(env: str) -> None:
     with pytest.raises(ConfigError):
         check_help_contacts_config(s)
     verified = parse_help_contacts(
-        '{"verified_by_operator": true, "contacts": [{"name": "n", "phone": "1", '
+        '{"verified_by_operator": true, "contacts": [{"name": "n", "phone": "112", '
         '"description": "d"}]}'
     )
     check_help_contacts_config(s, verified)

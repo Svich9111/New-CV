@@ -8,7 +8,7 @@
   dev/test/local) — отказ с понятной ошибкой; dev/test/local без флага — как раньше;
 - предупреждение в журнале при старте — одно, без контактов и текстов;
 - запуск сервиса (lifespan) с флагом в staging проходит, в production — отказ;
-- ответы ``GET /help/contacts`` от флага не зависят (только 112, тот же список, что в ``crisis``);
+- ответы ``GET /help`` от флага не зависят (только 112, тот же список, что в ``crisis``);
 - шаблоны и compose: флаг только в шаблоне ПК и дополнении для ПК (только у api); в комплекте
   стенда и его шаблоне флага нет; ``Start-Local.ps1`` вместо отказа предупреждает, но флаг вне
   staging отклоняет; LOCAL.md и DECISIONS — пометка АР-60/Б-109.
@@ -54,7 +54,11 @@ PC_EXAMPLE = PC / ".env.pc.example"
 FLAG = "FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK"
 LOGGER = "app.help"
 
-UNVERIFIED = HelpContacts(contacts=HELP_CONTACTS.contacts, verified_by_operator=False)
+UNVERIFIED = HelpContacts(
+    contacts=HELP_CONTACTS.contacts,
+    verified_by_operator=False,
+    unverified_note=HELP_CONTACTS.unverified_note,  # Б-110: без пометки объект не создаётся
+)
 VERIFIED = HelpContacts(contacts=HELP_CONTACTS.contacts, verified_by_operator=True)
 
 
@@ -354,19 +358,23 @@ async def test_lifespan_refused(
 async def test_help_contacts_response_independent_of_flag(
     monkeypatch: pytest.MonkeyPatch, env: str, ack: str | None
 ) -> None:
-    """``GET /help/contacts`` отдаёт тот же непроверенный список (112), что и без флага; лишних
-    полей нет (контракт ``HelpContact`` не меняется)."""
+    """``GET /help`` отдаёт тот же непроверенный список (112), признак и пометку, что и без
+    флага; лишних полей нет (контракт ``HelpContactList``/``HelpContact`` не меняется)."""
     from app.main import app
 
     _start_env(monkeypatch, env, ack)
     try:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
-            r = await client.get("/api/v1/help/contacts")
+            r = await client.get("/api/v1/help")
     finally:
         get_settings.cache_clear()
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
-    body = r.json()
+    full = r.json()
+    assert set(full) == {"contacts", "verified_by_operator", "unverified_note"}
+    assert full["verified_by_operator"] is False
+    assert full["unverified_note"] == HELP_CONTACTS.unverified_note
+    body = full["contacts"]
     assert body == help_contacts()
     assert [c["phone"] for c in body] == ["112"]
     for item in body:

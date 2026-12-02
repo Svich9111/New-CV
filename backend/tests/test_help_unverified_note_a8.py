@@ -13,8 +13,8 @@
   старта без текста пометки;
 - проверенный список с любым содержимым ``unverified_note`` (текст, мусор, 301 символ) —
   клиенту ``null`` во всех местах выдачи;
-- внутренняя ``note`` — ни в контракте, ни в одном ответе (``/help``, ``/help/contacts``,
-  история чата, событие ``crisis`` живое и повтор АР-51, ``DraftCrisis``), ни в
+- внутренняя ``note`` — ни в контракте, ни в одном ответе (``/help``; прежний ``/help/contacts``
+  удалён — 404, Б-110; история чата, событие ``crisis`` живое и повтор АР-51, ``DraftCrisis``), ни в
   ``safety_events``/``audit_log``, ни в журнале;
 - ``/help`` публичен (любой ``Authorization``, без онбординга), ``no-store``, только GET;
 - повтор события ``crisis`` с ключом (АР-51) — тот же набор полей и те же значения;
@@ -190,8 +190,8 @@ def _free_port() -> int:
 def test_real_process_serves_note_over_http_without_logging_it(tree: Path) -> None:
     """Режим АР-60 (``staging`` + флаг), пометка из 300 символов вне BMP и с кириллицей:
     ``GET /help`` по HTTP — пометка байт в байт, ``no-store``, публично (с негодным
-    токеном тоже); ``/help/contacts`` — без пометки; журнал старта — без её текста и без
-    внутренней ``note``."""
+    токеном тоже); прежний ``/help/contacts`` — 404 без текста пометки (Б-110); журнал
+    старта — без её текста и без внутренней ``note``."""
     note = "Уточняется " + EMOJI * (UNVERIFIED_NOTE_MAX - len("Уточняется "))
     assert len(note) == UNVERIFIED_NOTE_MAX
     raw = _file(verified_by_operator=False, note=INTERNAL_NOTE, unverified_note=note)
@@ -257,8 +257,8 @@ def test_real_process_serves_note_over_http_without_logging_it(tree: Path) -> No
         assert body["unverified_note"] == note
         assert INTERNAL_NOTE not in r.text and "note" not in {*body} - {"unverified_note"}
     old = bodies[2]
-    assert old.status_code == 200 and isinstance(old.json(), list)
-    assert "unverified_note" not in old.text and INTERNAL_NOTE not in old.text
+    assert old.status_code == 404
+    assert "Уточняется" not in old.text and INTERNAL_NOTE not in old.text
     assert "Уточняется" not in log and EMOJI not in log and INTERNAL_NOTE not in log
     assert "NOT verified" in log  # предупреждение АР-60 при старте есть
 
@@ -346,7 +346,8 @@ async def test_internal_note_nowhere_and_not_stored(
     caplog.set_level(logging.DEBUG)
     help_body = (await env.client.get("/api/v1/help")).json()
     _no_internal(help_body)
-    _no_internal((await env.client.get("/api/v1/help/contacts")).json())
+    old = await env.client.get("/api/v1/help/contacts")  # Б-110: прежний путь удалён
+    assert old.status_code == 404 and INTERNAL_NOTE not in old.text
     anna, _ = await couple(env)
 
     # чат: живое событие и повтор с тем же ключом
@@ -432,12 +433,6 @@ async def test_draft_regenerate_crisis_verified_list_has_no_note(
 # ====================================================================== дефекты
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="A8-Б110-D1 (MINOR): одиночный суррогат в unverified_note проходит разбор файла, "
-    "а GET /help отвечает 500 — помощь недоступна при старте без ошибки настройки",
-)
 async def test_lone_surrogate_note_is_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
     raw = '{"verified_by_operator": false, "unverified_note": "Уточняется \\ud800", ' + (
         '"contacts": [{"name": "n", "phone": "112", "description": "d"}]}'

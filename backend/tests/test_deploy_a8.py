@@ -418,7 +418,11 @@ def test_gen_secrets_admin_token_only_by_flag(tmp_path: Path) -> None:
 def test_staging_refuses_unverified_help_contacts(env: str) -> None:
     """АР-33, DEPLOY §0: стенд (staging) без проверенного списка контактов помощи не стартует."""
     settings = Settings(env=env)
-    unverified = HelpContacts(contacts=HELP_CONTACTS.contacts, verified_by_operator=False)
+    unverified = HelpContacts(
+        contacts=HELP_CONTACTS.contacts,
+        verified_by_operator=False,
+        unverified_note=HELP_CONTACTS.unverified_note,  # Б-110: без пометки объект не создаётся
+    )
     with pytest.raises(ConfigError, match="АР-33"):
         check_help_contacts_config(settings, unverified)
     check_help_contacts_config(

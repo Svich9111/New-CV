@@ -572,11 +572,12 @@ async def test_protected_endpoint_listed_in_app_requires_session(
     """Все маршруты приложения, кроме входа, health и документации, требуют сессию."""
     public = {"/api/v1/auth/telegram", "/api/v1/health"}
     # 2.0v (A2): контакты помощи публичны (контракт security: []) — без сессии 200, не 401.
-    # Б-110: /help — тот же список с пометкой о проверке, тоже публичный.
-    for help_path in ("/api/v1/help/contacts", "/api/v1/help"):
-        r = await client.get(help_path)
-        assert r.status_code == 200 and r.json(), r.text
-        public.add(help_path)
+    # Б-110: путь — /help (список с пометкой о проверке); прежний /help/contacts удалён — 404.
+    r = await client.get("/api/v1/help")
+    assert r.status_code == 200 and r.json()["contacts"], r.text
+    public.add("/api/v1/help")
+    assert (await client.get("/api/v1/help/contacts")).status_code == 404
+    assert "/api/v1/help/contacts" not in app.openapi()["paths"]
     checked = 0
     for path, ops in app.openapi()["paths"].items():
         if path in public or "{" in path:

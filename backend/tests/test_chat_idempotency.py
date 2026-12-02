@@ -512,7 +512,7 @@ async def test_crisis_flag_in_history_and_replay_with_contacts(
     _, again = await send(env, anna, owner["text"], key)
     assert names(again) == ["accepted", "crisis"]
     assert again[-1][1] == {**crisis, "replace": False}
-    assert again[-1][1]["contacts"] == (await env.client.get("/api/v1/help/contacts")).json()
+    assert again[-1][1]["contacts"] == (await env.client.get("/api/v1/help")).json()["contacts"]
     assert len(p.requests) == calls
     await env.rt.drain()
     async with engine.connect() as conn:

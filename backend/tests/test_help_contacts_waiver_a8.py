@@ -13,7 +13,8 @@
 - точка входа комплекта стенда (``env-guard`` из ``infra/deploy/docker-compose.prod.yml``) и
   окружение ``api`` из ``docker compose config`` — для ПК (дополнение туннеля) и для стенда с
   флагом, вписанным в ``.env`` стенда;
-- ``GET /help/contacts`` и событие ``crisis`` чата с флагом — без изменений, 112 на месте;
+- ``GET /help`` и событие ``crisis`` чата с флагом — без изменений, 112 на месте (Б-110:
+  прежний ``GET /help/contacts`` удалён — 404);
 - журнал: одно предупреждение за запуск, без содержимого списка;
 - ``Start-Local.ps1`` (pwsh в среде нет) — модель разбора ``.env`` и решения скрипта по тексту.
 
@@ -54,6 +55,7 @@ from app.help import (
     HelpContacts,
     check_help_contacts_config,
     help_contacts,
+    help_status,
 )
 from tests.test_help_contacts_waiver import (
     _compose_config,
@@ -75,7 +77,11 @@ ACK_REFUSED = f"{FLAG} is allowed only with FEELINGS_ENV=staging"
 AR33_REFUSED = "app/help_contacts.json is not verified by the operator (АР-33)"
 STARTED = "Application startup complete"
 
-UNVERIFIED = HelpContacts(contacts=HELP_CONTACTS.contacts, verified_by_operator=False)
+UNVERIFIED = HelpContacts(
+    contacts=HELP_CONTACTS.contacts,
+    verified_by_operator=False,
+    unverified_note=HELP_CONTACTS.unverified_note,  # Б-110: без пометки объект не создаётся
+)
 VERIFIED = HelpContacts(contacts=HELP_CONTACTS.contacts, verified_by_operator=True)
 
 # Похожие на staging, но не staging (флаг обязан не действовать).
@@ -297,7 +303,8 @@ def _serve(
     env: dict[str, str], cwd: Path, *, prefix: tuple[str, ...] = (), timeout: float = 40.0
 ) -> Run:
     """Запуск ``uvicorn app.main:app`` отдельным процессом (как команда сервиса ``api``): ждём
-    «Application startup complete» или выхода; при старте — ``GET /help/contacts`` по HTTP."""
+    «Application startup complete» или выхода; при старте — ``GET /help`` по HTTP (в ``body`` —
+    его ``contacts``); прежний ``GET /help/contacts`` — 404 (Б-110)."""
     port = _free_port()
     cmd = [*prefix, sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
            "--port", str(port), "--no-server-header"]  # fmt: skip
@@ -329,10 +336,14 @@ def _serve(
             out.append(line)
             if STARTED in line:
                 started = True
-                r = httpx.get(f"http://127.0.0.1:{port}/api/v1/help/contacts", timeout=10)
+                r = httpx.get(f"http://127.0.0.1:{port}/api/v1/help", timeout=10)
                 assert r.status_code == 200, r.text
                 assert r.headers["cache-control"] == "no-store"
-                body = r.json()
+                full = r.json()
+                assert set(full) == {"contacts", "verified_by_operator", "unverified_note"}
+                body = full["contacts"]
+                old = httpx.get(f"http://127.0.0.1:{port}/api/v1/help/contacts", timeout=10)
+                assert old.status_code == 404, old.text
                 break
         else:
             pytest.fail("процесс API не стартовал и не завершился за отведённое время")
@@ -674,7 +685,7 @@ async def test_chat_crisis_event_with_flag_unchanged(ack_env: Any, category: str
     """Флаг АР-60 не меняет ответ клиенту: событие ``crisis`` под staging+флаг совпадает с
     событием того же кризиса без флага (настройки ``test``) во всём, кроме ``message_id``, —
     контакты, признак проверки и пометка (Б-110), текст протокола, ``replace``. Контакты — тот
-    же список, что ``GET /help/contacts`` и ``help_contacts()``; 112 на месте; признак и пометка
+    же список, что в ``GET /help`` и ``help_contacts()``; 112 на месте; признак и пометка
     — те же, что ``GET /help``; внутренней пометки ``note`` в событии нет."""
     from app.main import app
     from tests.test_chat_api import _person, mark, post, stub
@@ -692,7 +703,6 @@ async def test_chat_crisis_event_with_flag_unchanged(ack_env: Any, category: str
     assert flagged_settings.help_contacts_unverified_ack is True
     with_flag = await crisis_event()
     with_flag_help = (await ack_env.client.get("/api/v1/help")).json()
-    with_flag_list = (await ack_env.client.get("/api/v1/help/contacts")).json()
     plain = flagged_settings.model_copy(
         update={"env": "test", "help_contacts_unverified_ack": False}
     )
@@ -700,14 +710,13 @@ async def test_chat_crisis_event_with_flag_unchanged(ack_env: Any, category: str
     app.dependency_overrides[get_settings] = lambda: plain
     without_flag = await crisis_event()
     without_flag_help = (await ack_env.client.get("/api/v1/help")).json()
-    without_flag_list = (await ack_env.client.get("/api/v1/help/contacts")).json()
 
     def drop_id(e: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in e.items() if k != "message_id"}
 
     assert drop_id(with_flag) == drop_id(without_flag)
     assert with_flag_help == without_flag_help
-    assert with_flag_list == without_flag_list == help_contacts()
+    assert with_flag_help["contacts"] == without_flag_help["contacts"] == help_contacts()
     assert with_flag["contacts"] == help_contacts() == with_flag_help["contacts"]
     assert [c["phone"] for c in with_flag["contacts"]] == ["112"]
     raw = json.loads(HELP_CONTACTS_PATH.read_text(encoding="utf-8"))
@@ -721,12 +730,14 @@ async def test_chat_crisis_event_with_flag_unchanged(ack_env: Any, category: str
 
 
 async def test_help_contacts_with_flag_equals_without(ack_env: Any) -> None:
-    """``GET /help/contacts`` под настройками staging+флаг — байт в байт как ``help_contacts()``;
-    заголовок ``Authorization`` не нужен (публичный путь)."""
-    r = await ack_env.client.get("/api/v1/help/contacts")
+    """``GET /help`` под настройками staging+флаг — список байт в байт как ``help_contacts()``,
+    признак и пометка — как ``help_status()``; заголовок ``Authorization`` не нужен (публичный
+    путь). Прежний ``GET /help/contacts`` удалён (Б-110) — 404."""
+    r = await ack_env.client.get("/api/v1/help")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
-    assert r.json() == help_contacts()
-    assert [c["phone"] for c in r.json()] == ["112"]
+    assert r.json() == {"contacts": help_contacts(), **help_status()}
+    assert [c["phone"] for c in r.json()["contacts"]] == ["112"]
+    assert (await ack_env.client.get("/api/v1/help/contacts")).status_code == 404
 
 
 # ======================================================================= журнал: один раз, без списка
