@@ -169,7 +169,7 @@ async def test_help_hint_phones_come_from_contacts_file(
 ) -> None:
     """АР-33/34: номера в подсказке — из того же списка, что `GET /help/contacts` (не зашиты)."""
     other = parse_help_contacts(
-        '{"verified_by_operator": false, "contacts": ['
+        '{"verified_by_operator": false, "unverified_note": "Уточняется.", "contacts": ['
         '{"name": "A", "phone": "8-800-A8", "description": "d"},'
         '{"name": "B", "phone": "112", "description": "d"}]}'
     )

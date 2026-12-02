@@ -14,7 +14,14 @@
 явном ``FEELINGS_HELP_CONTACTS_UNVERIFIED_ACK=true`` непроверенный список допускается, с
 предупреждением в журнале при старте. Флаг при любом другом ``FEELINGS_ENV`` — отказ старта.
 Отдаваемый клиенту список (``GET /help/contacts``, событие ``crisis``) от флага не зависит.
-Снять до продуктива — Б-109."""
+Снять до продуктива — Б-109.
+
+Б-110 (решение оператора к АР-60): пользователь видит, что список не проверен. Рядом с
+контактами клиенту отдаются ``verified_by_operator`` и ``unverified_note`` — короткий текст для
+пользователя из поля ``unverified_note`` файла (не из кода; внутренняя пометка ``note`` клиенту
+не отдаётся). Непроверенный список без этого текста — ошибка настройки; у проверенного
+``unverified_note`` всегда ``null``. Признак и текст одинаковы во всех местах выдачи списка:
+``GET /help``, событие ``crisis`` чата, ``DraftCrisis`` (``help_status``)."""
 
 from __future__ import annotations
 
@@ -34,10 +41,16 @@ UNVERIFIED_ACK_ENV = "staging"
 logger = logging.getLogger(__name__)
 
 
+# Б-110: верхняя граница текста пометки (контракт `HelpContactList.unverified_note`, maxLength).
+UNVERIFIED_NOTE_MAX = 300
+
+
 @dataclass(frozen=True)
 class HelpContacts:
     contacts: tuple[dict[str, Any], ...]
     verified_by_operator: bool
+    # Б-110: текст для пользователя при непроверенном списке; у проверенного — None.
+    unverified_note: str | None = None
 
 
 def parse_help_contacts(raw: str) -> HelpContacts:
@@ -61,7 +74,21 @@ def parse_help_contacts(raw: str) -> HelpContacts:
         contacts.append(entry)
     if not contacts:
         raise ConfigError("help_contacts.json: список пуст (кризисный ответ — с контактами всегда)")
-    return HelpContacts(tuple(contacts), data.get("verified_by_operator") is True)
+    verified = data.get("verified_by_operator") is True
+    note: str | None = None
+    if not verified:
+        raw_note = data.get("unverified_note")
+        if not isinstance(raw_note, str) or not raw_note.strip():
+            raise ConfigError(
+                "help_contacts.json: список не проверен — нужен unverified_note для "
+                "пользователя (Б-110)"
+            )
+        note = raw_note.strip()
+        if len(note) > UNVERIFIED_NOTE_MAX:
+            raise ConfigError(
+                f"help_contacts.json: unverified_note длиннее {UNVERIFIED_NOTE_MAX} символов"
+            )
+    return HelpContacts(tuple(contacts), verified, note)
 
 
 HELP_CONTACTS = parse_help_contacts(HELP_CONTACTS_PATH.read_text(encoding="utf-8"))
@@ -70,6 +97,22 @@ HELP_CONTACTS = parse_help_contacts(HELP_CONTACTS_PATH.read_text(encoding="utf-8
 def help_contacts() -> list[dict[str, Any]]:
     """Копия списка (вызывающий может её менять, общий список — нет)."""
     return [dict(c) for c in HELP_CONTACTS.contacts]
+
+
+def help_status() -> dict[str, Any]:
+    """Б-110: признак проверки списка и пометка для пользователя — поля ``verified_by_operator``
+    и ``unverified_note`` в ``GET /help``, событии ``crisis`` и ``DraftCrisis``. У проверенного
+    списка пометки нет (``None``) при любом содержимом файла."""
+    verified = HELP_CONTACTS.verified_by_operator
+    return {
+        "verified_by_operator": verified,
+        "unverified_note": None if verified else HELP_CONTACTS.unverified_note,
+    }
+
+
+def help_payload() -> dict[str, Any]:
+    """Тело ``GET /help`` (``HelpContactList``): контакты и признак проверки (Б-110)."""
+    return {"contacts": help_contacts(), **help_status()}
 
 
 def check_help_contacts_config(settings: Settings, contacts: HelpContacts = HELP_CONTACTS) -> None:

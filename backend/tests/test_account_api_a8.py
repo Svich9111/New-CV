@@ -876,7 +876,8 @@ def _user_routes() -> list[tuple[str, str]]:
     for path, ops in app.openapi()["paths"].items():
         # 2.0v (A2): /help/contacts — публичный путь (контракт security: []), проверяется
         # отдельно — 200 и с токеном удалённого (test_delete_me_then_401_everywhere_…).
-        if path in (f"{API}/auth/telegram", f"{API}/health", f"{API}/help/contacts"):
+        # Б-110: /help — тот же публичный список с пометкой о проверке.
+        if path in (f"{API}/auth/telegram", f"{API}/health", f"{API}/help/contacts", f"{API}/help"):
             continue
         for method in ops:
             out.append((method.upper(), path.replace("{token}", "A" * 43)))
@@ -908,6 +909,8 @@ async def test_delete_me_then_401_everywhere_and_clean_relogin(
     # 2.0v (A2): контакты помощи открываются и с токеном удалённого аккаунта.
     r = await api.get(f"{API}/help/contacts", headers=a.h)
     assert r.status_code == 200 and any(c["phone"] == "112" for c in r.json())
+    r = await api.get(f"{API}/help", headers=a.h)  # Б-110: и список с пометкой
+    assert r.status_code == 200 and any(c["phone"] == "112" for c in r.json()["contacts"])
     assert await _su(engine, "SELECT count(*) FROM users WHERE id = :u", u=a.uid) == 0
     # Партнёр: пара распущена, его история — у него, без текстов удалённой.
     assert (await api.get(f"{API}/couple", headers=w.igor.h)).status_code == 404

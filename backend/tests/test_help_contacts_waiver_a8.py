@@ -671,32 +671,53 @@ async def ack_env(
 
 @pytest.mark.parametrize("category", ["self_harm", "violence"])
 async def test_chat_crisis_event_with_flag_unchanged(ack_env: Any, category: str) -> None:
-    """Событие ``crisis`` при включённом флаге (staging): контакты — тот же список, что
-    ``GET /help/contacts`` и ``help_contacts()``; 112 на месте. Б-110 (решение оператора):
-    признак ``verified_by_operator`` = false и пометка для пользователя ``unverified_note`` из
-    файла — те же, что ``GET /help``; внутренней пометки ``note`` в ответе нет."""
+    """Флаг АР-60 не меняет ответ клиенту: событие ``crisis`` под staging+флаг совпадает с
+    событием того же кризиса без флага (настройки ``test``) во всём, кроме ``message_id``, —
+    контакты, признак проверки и пометка (Б-110), текст протокола, ``replace``. Контакты — тот
+    же список, что ``GET /help/contacts`` и ``help_contacts()``; 112 на месте; признак и пометка
+    — те же, что ``GET /help``; внутренней пометки ``note`` в событии нет."""
+    from app.main import app
     from tests.test_chat_api import _person, mark, post, stub
 
-    ack_env.use(stub(category=category))
-    anna = await _person(ack_env.client)
-    _, events = await post(ack_env, anna, mark("crisis-ack"))
-    assert [n for n, _ in events] == ["crisis"]
-    crisis = events[0][1]
-    assert crisis["contacts"] == help_contacts()
-    assert [c["phone"] for c in crisis["contacts"]] == ["112"]
-    http = (await ack_env.client.get("/api/v1/help/contacts")).json()
-    assert crisis["contacts"] == http
-    flat = json.dumps(crisis, ensure_ascii=False)
+    async def crisis_event() -> dict[str, Any]:
+        ack_env.use(stub(category=category))
+        anna = await _person(ack_env.client)
+        _, events = await post(ack_env, anna, mark("crisis-ack"))
+        assert [n for n, _ in events] == ["crisis"]
+        event: dict[str, Any] = events[0][1]
+        assert event["message_id"]
+        return event
+
+    flagged_settings = app.dependency_overrides[get_settings]()
+    assert flagged_settings.help_contacts_unverified_ack is True
+    with_flag = await crisis_event()
+    with_flag_help = (await ack_env.client.get("/api/v1/help")).json()
+    with_flag_list = (await ack_env.client.get("/api/v1/help/contacts")).json()
+    plain = flagged_settings.model_copy(
+        update={"env": "test", "help_contacts_unverified_ack": False}
+    )
+    check_help_contacts_config(plain)
+    app.dependency_overrides[get_settings] = lambda: plain
+    without_flag = await crisis_event()
+    without_flag_help = (await ack_env.client.get("/api/v1/help")).json()
+    without_flag_list = (await ack_env.client.get("/api/v1/help/contacts")).json()
+
+    def drop_id(e: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in e.items() if k != "message_id"}
+
+    assert drop_id(with_flag) == drop_id(without_flag)
+    assert with_flag_help == without_flag_help
+    assert with_flag_list == without_flag_list == help_contacts()
+    assert with_flag["contacts"] == help_contacts() == with_flag_help["contacts"]
+    assert [c["phone"] for c in with_flag["contacts"]] == ["112"]
     raw = json.loads(HELP_CONTACTS_PATH.read_text(encoding="utf-8"))
-    assert raw["note"] not in flat
-    assert (crisis["verified_by_operator"], crisis["unverified_note"]) == (
+    assert raw["note"] not in json.dumps(with_flag, ensure_ascii=False)
+    for key in ("verified_by_operator", "unverified_note"):
+        assert with_flag[key] == with_flag_help[key], key
+    assert (with_flag["verified_by_operator"], with_flag["unverified_note"]) == (
         False,
         raw["unverified_note"],
     )
-    full = (await ack_env.client.get("/api/v1/help")).json()
-    assert {k: full[k] for k in ("verified_by_operator", "unverified_note")} == {
-        k: crisis[k] for k in ("verified_by_operator", "unverified_note")
-    }
 
 
 async def test_help_contacts_with_flag_equals_without(ack_env: Any) -> None:

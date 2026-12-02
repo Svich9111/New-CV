@@ -8,7 +8,7 @@ import httpx
 import yaml
 from openapi_spec_validator import validate
 
-from app.help import help_contacts
+from app.help import help_contacts, help_status
 from app.main import app
 
 SPEC_PATH = Path(__file__).resolve().parents[2] / "api" / "openapi.yaml"
@@ -57,9 +57,11 @@ def test_only_auth_and_health_are_public() -> None:
         for m, op in ops.items()
         if isinstance(op, dict) and op.get("security") == []
     ]
-    # /help/contacts — публичный (Б-58, задача 2.0v): помощь доступна и без сессии (ТЗ §9.3).
+    # /help/contacts — публичный (Б-58, задача 2.0v): помощь доступна и без сессии (ТЗ §9.3);
+    # /help — тот же список с пометкой о проверке (Б-110), тоже публичный.
     assert sorted(public) == [
         ("get", "/health"),
+        ("get", "/help"),
         ("get", "/help/contacts"),
         ("post", "/auth/telegram"),
     ]
@@ -133,6 +135,7 @@ SERVED_STATUSES = {
     # АР-33 (app/api/help.py): без онбординга и подписки; с 2.0v — и без сессии (`security: []`,
     # Б-58), 401 не отдаётся.
     ("get", "/help/contacts"): {"200"},
+    ("get", "/help"): {"200"},  # Б-110: тот же публичный путь с пометкой о проверке списка
     # 2.4 этап 2 (app/api/memory.py, tests/test_memory_api.py; АР-36): без онбординга (АР-17,
     # АР-25) — 403 нет; 401 — вход по общей схеме bearer, 422 у GET — неверный `type`.
     ("get", "/memory"): {"200", "401", "422"},
@@ -185,10 +188,12 @@ def test_memory_declares_401_and_422() -> None:
 
 def test_help_contacts_is_public_in_contract() -> None:
     """Б-58 (задача 2.0v): контакты помощи доступны без сессии — путь публичный, 401/403 не
-    объявлены (ТЗ §9.3 «всегда»; прежний страж `test_help_contacts_declares_401` снят)."""
-    op = _spec()["paths"]["/help/contacts"]["get"]
-    assert op["security"] == []
-    assert set(op["responses"]) == {"200"}
+    объявлены (ТЗ §9.3 «всегда»; прежний страж `test_help_contacts_declares_401` снят).
+    Б-110: то же для `GET /help` (список с пометкой о проверке)."""
+    for path in ("/help/contacts", "/help"):
+        op = _spec()["paths"][path]["get"]
+        assert op["security"] == [], path
+        assert set(op["responses"]) == {"200"}, path
 
 
 async def test_help_contacts_served_without_session() -> None:
@@ -200,6 +205,10 @@ async def test_help_contacts_served_without_session() -> None:
             assert resp.status_code == 200, (headers, resp.status_code)
             assert resp.json() == help_contacts()
             assert resp.headers["Cache-Control"] == "no-store"
+            full = await client.get("/api/v1/help", headers=headers)  # Б-110
+            assert full.status_code == 200, (headers, full.status_code)
+            assert full.json() == {"contacts": help_contacts(), **help_status()}
+            assert full.headers["Cache-Control"] == "no-store"
 
 
 def test_account_endpoints_do_not_declare_onboarding_required() -> None:
@@ -316,7 +325,15 @@ def test_chat_stream_contract() -> None:
         "accepted": {"message_id", "client_message_id", "replayed"},  # АР-51, только с ключом
         "delta": {"text"},
         "done": {"message_id", "suggest_draft"},
-        "crisis": {"message_id", "text", "replace", "contacts"},
+        # Б-110: признак проверки списка контактов и пометка для пользователя.
+        "crisis": {
+            "message_id",
+            "text",
+            "replace",
+            "contacts",
+            "verified_by_operator",
+            "unverified_note",
+        },
         "error": {"code", "message"},
     }
     assert all(s["additionalProperties"] is False for s in events.values())
@@ -411,7 +428,9 @@ def test_drafts_contract() -> None:
     assert crisis["properties"]["kind"]["const"] == "crisis"
     assert crisis["properties"]["contacts"]["minItems"] == 1
     assert crisis["properties"]["contacts"]["items"] == {"$ref": "#/components/schemas/HelpContact"}
-    assert {"kind", "text", "contacts"} <= set(crisis["required"])
+    assert {"kind", "text", "contacts", "verified_by_operator", "unverified_note"} <= set(
+        crisis["required"]
+    )  # Б-110
     assert schemas["Draft"]["properties"]["kind"]["const"] == "draft"
     for method, path in DRAFT_OPERATIONS:
         responses = paths[path][method]["responses"]

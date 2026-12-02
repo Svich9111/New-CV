@@ -43,7 +43,7 @@ from app.api.chat import SAFETY_EVENTS_WAIT_S, runtime
 from app.api.couple_messages import PartnerMessage
 from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker, unauthorized
 from app.errors import AppError, not_found
-from app.help import help_contacts
+from app.help import help_contacts, help_status
 from app.repositories import drafts as repo
 from app.repositories.drafts import DraftRow
 from app.schemas import UnavailableText
@@ -129,6 +129,9 @@ class DraftCrisisOut(BaseModel):
     text: str
     draft_id: uuid.UUID | None
     contacts: list[dict[str, Any]]
+    # Б-110: признак проверки списка и пометка для пользователя (как в `GET /help`).
+    verified_by_operator: bool
+    unverified_note: str | None
 
 
 def _draft_out(row: DraftRow) -> Draft:
@@ -183,7 +186,9 @@ async def _crisis(
     task = runtime(request).record_safety_events(sm, user_id, found.safety_events)
     await asyncio.wait({task}, timeout=SAFETY_EVENTS_WAIT_S)
     logger.info("drafts: event=crisis")
-    out = DraftCrisisOut(text=found.response.text, draft_id=draft_id, contacts=help_contacts())
+    out = DraftCrisisOut(
+        text=found.response.text, draft_id=draft_id, contacts=help_contacts(), **help_status()
+    )
     return JSONResponse(out.model_dump(mode="json"), status_code=200, headers=NO_STORE)
 
 

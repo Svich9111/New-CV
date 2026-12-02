@@ -344,6 +344,14 @@ class HelpContact(BaseModel):
     round_the_clock: bool | None = None
 
 
+class HelpContactList(BaseModel):
+    """`GET /help` (Б-110): контакты и признак проверки списка оператором с пометкой."""
+
+    contacts: list[HelpContact] = Field(min_length=1)
+    verified_by_operator: bool
+    unverified_note: str | None
+
+
 # --- Память агента (задача 2.4, этап 2; контракт `/memory`, MemoryItem) --------------------
 
 MemoryTypeName = Literal[

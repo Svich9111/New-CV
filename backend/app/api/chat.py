@@ -74,7 +74,7 @@ from app.core.crypto import Keyring
 from app.core.limits import DailyLimit, LimitDecision, MemoryDailyLimit
 from app.db import RETRYABLE_SQLSTATES, sqlstate
 from app.errors import AppError
-from app.help import help_contacts
+from app.help import help_contacts, help_status
 from app.repositories import chat as chat_repo
 from app.repositories.chat import BadAboutMessage, FeedPosition, OwnerGone
 from app.schemas import ChatMessage, ChatMessageRequest, ChatPage, UnavailableText
@@ -734,6 +734,7 @@ class _Reply:
                 "text": ev.text,
                 "replace": ev.replaces_streamed,
                 "contacts": help_contacts(),
+                **help_status(),  # Б-110: список не проверен — пометка для пользователя
             },
         )
 
@@ -961,6 +962,7 @@ async def _replay(emit: Emit, turn: chat_repo.OwnerTurn, key: uuid.UUID) -> None
             "text": reply.text,
             "replace": False,
             "contacts": help_contacts(),
+            **help_status(),  # Б-110
         }
         await emit("crisis", payload)
     else:
