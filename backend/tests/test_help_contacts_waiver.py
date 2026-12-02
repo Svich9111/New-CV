@@ -59,7 +59,7 @@ VERIFIED = HelpContacts(contacts=HELP_CONTACTS.contacts, verified_by_operator=Tr
 
 
 def _settings(env: str, ack: bool) -> Settings:
-    return Settings(_env_file=None, env=env, help_contacts_unverified_ack=ack)  # type: ignore[call-arg]
+    return Settings(_env_file=None, env=env, help_contacts_unverified_ack=ack)
 
 
 def _records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
@@ -149,7 +149,7 @@ def test_real_file_still_unverified() -> None:
 
 def test_flag_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(FLAG, raising=False)
-    assert Settings(_env_file=None).help_contacts_unverified_ack is False  # type: ignore[call-arg]
+    assert Settings(_env_file=None).help_contacts_unverified_ack is False
 
 
 @pytest.mark.parametrize(
@@ -163,16 +163,126 @@ def test_flag_from_environment(
     if want is None:
         # Пустое значение — не «выключено молча», а ошибка настройки.
         with pytest.raises(ValidationError):
-            Settings(_env_file=None)  # type: ignore[call-arg]
+            Settings(_env_file=None)
         return
-    assert Settings(_env_file=None).help_contacts_unverified_ack is want  # type: ignore[call-arg]
+    assert Settings(_env_file=None).help_contacts_unverified_ack is want
 
 
 @pytest.mark.parametrize("raw", ["maybe", "staging", "да", "2"])
 def test_flag_garbage_refused(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
     monkeypatch.setenv(FLAG, raw)
     with pytest.raises(ValidationError):
-        Settings(_env_file=None)  # type: ignore[call-arg]
+        Settings(_env_file=None)
+
+
+# ============================================ имена в разном регистре (A8-АР60-D1, app.config)
+
+
+def _clear_feelings(monkeypatch: pytest.MonkeyPatch) -> None:
+    for k in list(os.environ):
+        if k.upper().startswith("FEELINGS_"):
+            monkeypatch.delenv(k)
+
+
+@pytest.mark.parametrize("lower_first", [True, False], ids=["lower-first", "upper-first"])
+def test_upper_env_wins_over_case_twin_in_environment(
+    monkeypatch: pytest.MonkeyPatch, lower_first: bool
+) -> None:
+    """Точное ``FEELINGS_ENV`` (его видят env-guard и скрипты) побеждает строчного двойника при
+    любом порядке; флаг вне staging — отказ."""
+    _clear_feelings(monkeypatch)
+    pairs = [("feelings_env", "staging"), ("FEELINGS_ENV", "production")]
+    for name, value in pairs if lower_first else pairs[::-1]:
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(FLAG.lower(), "true")
+    s = Settings(_env_file=None)
+    assert s.env == "production" and s.help_contacts_unverified_ack is True
+    with pytest.raises(ConfigError, match="allowed only with FEELINGS_ENV=staging"):
+        check_help_contacts_config(s, UNVERIFIED)
+
+
+def test_upper_flag_wins_over_case_twin(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_feelings(monkeypatch)
+    monkeypatch.setenv("FEELINGS_ENV", "staging")
+    monkeypatch.setenv(FLAG.lower(), "true")
+    monkeypatch.setenv(FLAG, "false")
+    assert Settings(_env_file=None).help_contacts_unverified_ack is False
+
+
+def test_single_lowercase_name_still_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Без двойников — как раньше: имя без учёта регистра."""
+    _clear_feelings(monkeypatch)
+    monkeypatch.setenv("Feelings_Env", "staging")
+    monkeypatch.setenv(FLAG.lower(), "yes")
+    s = Settings(_env_file=None)
+    assert s.env == "staging" and s.help_contacts_unverified_ack is True
+
+
+def test_conflicting_twins_without_upper_refused_without_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Нет точного имени, а написания расходятся значением — отказ; в тексте только имена."""
+    _clear_feelings(monkeypatch)
+    secret = "s3cr3t-value-" + "x" * 32
+    monkeypatch.setenv("feelings_session_secret", secret)
+    monkeypatch.setenv("Feelings_Session_Secret", secret + "-other")
+    with pytest.raises(ConfigError, match="FEELINGS_SESSION_SECRET") as exc:
+        Settings(_env_file=None)
+    assert secret not in str(exc.value)
+    assert "Feelings_Session_Secret" in str(exc.value)
+
+
+def test_equal_twins_without_upper_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_feelings(monkeypatch)
+    monkeypatch.setenv("feelings_env", "staging")
+    monkeypatch.setenv("Feelings_Env", "staging")
+    assert Settings(_env_file=None).env == "staging"
+
+
+def test_non_feelings_twins_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Чужие двойники (http_proxy/HTTP_PROXY) старт не ломают."""
+    _clear_feelings(monkeypatch)
+    monkeypatch.setenv("a2_twin_probe", "one")
+    monkeypatch.setenv("A2_Twin_Probe", "two")
+    assert Settings(_env_file=None).env == "production"
+
+
+def test_dotenv_upper_wins_over_case_twin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """То же для ``.env``: точное имя побеждает строчное, даже если строчное ниже."""
+    _clear_feelings(monkeypatch)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        f"FEELINGS_ENV=production\nfeelings_env=staging\n{FLAG}=true\nfeelings_session_ttl_s=77\n",
+        encoding="utf-8",
+    )
+    s = Settings(_env_file=str(dotenv))
+    assert s.env == "production" and s.session_ttl_s == 77
+    with pytest.raises(ConfigError, match="allowed only with FEELINGS_ENV=staging"):
+        check_help_contacts_config(s, UNVERIFIED)
+    monkeypatch.chdir(tmp_path)
+    assert Settings().env == "production"
+
+
+def test_dotenv_conflicting_twins_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _clear_feelings(monkeypatch)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("feelings_env=production\nFeelings_Env=staging\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="FEELINGS_ENV"):
+        Settings(_env_file=str(dotenv))
+
+
+def test_environment_beats_dotenv_and_init_beats_both(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Приоритет источников pydantic-settings прежний: аргументы > окружение > ``.env``; строчное
+    имя в окружении по-прежнему перекрывает ``.env``."""
+    _clear_feelings(monkeypatch)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("FEELINGS_ENV=dev\nFEELINGS_SESSION_TTL_S=11\n", encoding="utf-8")
+    monkeypatch.setenv("feelings_env", "staging")
+    s = Settings(_env_file=str(dotenv))
+    assert (s.env, s.session_ttl_s) == ("staging", 11)
+    assert Settings(_env_file=str(dotenv), env="test").env == "test"
 
 
 # ================================================================================= lifespan

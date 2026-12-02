@@ -224,17 +224,9 @@ def test_flag_from_dotenv_file_outside_staging_refused(
     "order",
     [
         pytest.param(("staging_first",), id="lower-staging-then-upper-production"),
-        pytest.param(
-            ("production_first",),
-            id="upper-production-then-lower-staging",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="A8-АР60-D1 MINOR: FEELINGS_ENV=production в окружении, но строчная "
-                "feelings_env=staging (pydantic-settings без учёта регистра, побеждает "
-                "последняя) — приложение видит staging и флаг действует; точка входа стенда "
-                "проверяет только $FEELINGS_ENV",
-            ),
-        ),
+        # A8-АР60-D1 закрыт (A2): у двойников имени точное FEELINGS_ENV побеждает
+        # (app.config.fold_case_twins).
+        pytest.param(("production_first",), id="upper-production-then-lower-staging"),
     ],
 )
 def test_upper_feelings_env_production_wins_over_lowercase_twin(
@@ -680,8 +672,9 @@ async def ack_env(
 @pytest.mark.parametrize("category", ["self_harm", "violence"])
 async def test_chat_crisis_event_with_flag_unchanged(ack_env: Any, category: str) -> None:
     """Событие ``crisis`` при включённом флаге (staging): контакты — тот же список, что
-    ``GET /help/contacts`` и ``help_contacts()``; 112 на месте; полей проверки оператором
-    (``verified_by_operator``, ``note``) в ответе нет (Б-110 — отдельное решение)."""
+    ``GET /help/contacts`` и ``help_contacts()``; 112 на месте. Б-110 (решение оператора):
+    признак ``verified_by_operator`` = false и пометка для пользователя ``unverified_note`` из
+    файла — те же, что ``GET /help``; внутренней пометки ``note`` в ответе нет."""
     from tests.test_chat_api import _person, mark, post, stub
 
     ack_env.use(stub(category=category))
@@ -694,8 +687,16 @@ async def test_chat_crisis_event_with_flag_unchanged(ack_env: Any, category: str
     http = (await ack_env.client.get("/api/v1/help/contacts")).json()
     assert crisis["contacts"] == http
     flat = json.dumps(crisis, ensure_ascii=False)
-    assert "verified_by_operator" not in flat
-    assert json.loads(HELP_CONTACTS_PATH.read_text(encoding="utf-8"))["note"] not in flat
+    raw = json.loads(HELP_CONTACTS_PATH.read_text(encoding="utf-8"))
+    assert raw["note"] not in flat
+    assert (crisis["verified_by_operator"], crisis["unverified_note"]) == (
+        False,
+        raw["unverified_note"],
+    )
+    full = (await ack_env.client.get("/api/v1/help")).json()
+    assert {k: full[k] for k in ("verified_by_operator", "unverified_note")} == {
+        k: crisis[k] for k in ("verified_by_operator", "unverified_note")
+    }
 
 
 async def test_help_contacts_with_flag_equals_without(ack_env: Any) -> None:
@@ -744,15 +745,37 @@ def _ps_block() -> str:
 def test_ps_regex_literal_matches_model() -> None:
     """Модель ниже опирается на ровно этот текст скрипта: регулярное выражение, ``-match``
     (без учёта регистра), ``-cne 'staging'`` (с учётом регистра), чтение ``.env`` через
-    ``Read-DotEnv`` с ``Trim()`` в хеш-таблицу ``@{}`` (ключи без учёта регистра)."""
+    ``Read-DotEnv`` в хеш-таблицу с ``StringComparer.Ordinal`` (ключи с учётом регистра, как в
+    compose), разбор кавычек, «export», «=»/«:» и « #» — как в ``_ps_read_dotenv``."""
     block = _ps_block()
     assert f"\"$($cfg['{FLAG}'])\" -match '^(?i:1|on|t|true|y|yes)$'" in block
     assert "$cfg['FEELINGS_ENV'] -cne 'staging'" in block
     common = (PC / "_Common.ps1").read_text(encoding="utf-8-sig")
     reader = common[common.index("function Read-DotEnv") :]
     reader = reader[: reader.index("\n}\n")]
-    assert "$values = @{}" in reader
-    assert "$line.Substring(0, $i).Trim()] = $line.Substring($i + 1).Trim()" in reader
+    assert "$values = [Collections.Hashtable]::new([StringComparer]::Ordinal)" in reader
+    assert "@{}" not in reader
+    for literal in (
+        "$line = $raw.Trim()",
+        "if ($line -eq '' -or $line.StartsWith('#')) { continue }",
+        "if ($line -cmatch '^export\\s+') { $line = $line.Substring($Matches[0].Length) }",
+        "$i = $line.IndexOfAny([char[]]'=:')",
+        "if ($i -lt 1) { continue }",
+        "$name = $line.Substring(0, $i).Trim()",
+        "$rest = $line.Substring($i + 1).Trim()",
+        """if ($rest.StartsWith("'") -and $rest.IndexOf("'", 1) -gt 0) {""",
+        """$value = $rest.Substring(1, $rest.IndexOf("'", 1) - 1)""",
+        """[regex]::Match($rest, '^"((?:[^"\\\\]|\\\\.)*)"')""",
+        "[regex]::Replace($m.Groups[1].Value, '\\\\(.)', $unescape)",
+        "$c = $rest.IndexOf(' #')",
+        "$value = if ($c -ge 0) { $rest.Substring(0, $c).TrimEnd() } else { $rest }",
+        "$values[$name] = $value",
+        "switch -CaseSensitive ($e.Groups[1].Value) {",
+        """'n' { "`n" } 'r' { "`r" } 't' { "`t" }""",
+        """'"' { '"' } '\\' { '\\' } '$' { '$' }""",
+        "default { $e.Value }",
+    ):
+        assert literal in reader, literal
 
 
 @pytest.mark.parametrize(
@@ -772,22 +795,40 @@ def test_ps_truthy_set_equals_server(monkeypatch: pytest.MonkeyPatch, raw: str) 
     assert ps is server
 
 
+_PS_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "$": "$"}
+
+
 def _ps_read_dotenv(text: str) -> dict[str, str]:
-    """Модель ``Read-DotEnv``: последняя запись побеждает, ключ без учёта регистра."""
-    out: dict[str, tuple[str, str]] = {}
-    for line in text.splitlines():
-        if line.startswith("#") or "=" not in line:
+    """Модель ``Read-DotEnv`` (после A8-АР60-D2): как docker compose — имя с учётом регистра,
+    последняя запись побеждает, «export », разделитель «=» или «:», кавычки '…' и "…" снимаются,
+    без кавычек « #…» — комментарий. ``str.strip()`` — как ``Trim()`` .NET для этих строк."""
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
             continue
-        k, _, v = line.partition("=")
-        out[k.strip().lower()] = (k.strip(), v.strip())
-    return {k: v for k, (_orig, v) in out.items()}
+        if m := re.match(r"export\s+", line):
+            line = line[m.end() :]
+        i = min((j for j in (line.find("="), line.find(":")) if j >= 0), default=-1)
+        if i < 1:
+            continue
+        name, rest = line[:i].strip(), line[i + 1 :].strip()
+        if rest.startswith("'") and rest.find("'", 1) > 0:
+            value = rest[1 : rest.find("'", 1)]
+        elif rest.startswith('"') and (q := re.match(r'"((?:[^"\\]|\\.)*)"', rest)):
+            value = re.sub(r"\\(.)", lambda e: _PS_ESCAPES.get(e.group(1), e.group(0)), q.group(1))
+        else:
+            c = rest.find(" #")
+            value = rest[:c].rstrip() if c >= 0 else rest
+        out[name] = value
+    return out
 
 
 def _ps_decision(text: str, verified: bool) -> str:
     """Модель блока Start-Local: ``refuse-ack`` / ``refuse-ar33`` / ``warn`` / ``ok``."""
     cfg = _ps_read_dotenv(text)
-    ack = bool(PS_TRUE.match(cfg.get(FLAG.lower(), "")))
-    if ack and cfg.get("feelings_env") != "staging":
+    ack = bool(PS_TRUE.match(cfg.get(FLAG, "")))
+    if ack and cfg.get("FEELINGS_ENV") != "staging":
         return "refuse-ack"
     if not verified:
         return "warn" if ack else "refuse-ar33"
@@ -806,6 +847,11 @@ ENV_VARIANTS: dict[str, str] = {
     "lower-env-twin": f"FEELINGS_ENV=production\nfeelings_env=staging\n{FLAG}=true\n",
     "lowercase-flag": f"FEELINGS_ENV=staging\n{FLAG.lower()}=true\n",
     "cyrillic-env": f"FEELINGS_ENV=stаging\n{FLAG}=true\n",
+    "single-quoted": f"FEELINGS_ENV='staging'\n{FLAG}='true' # АР-60\n",
+    "escaped-quoted-env": f'FEELINGS_ENV="stag\\ing"\n{FLAG}=true\n',
+    "lower-env-only": f"feelings_env=staging\n{FLAG}=true\n",
+    "tab-comment": f"FEELINGS_ENV=staging\n{FLAG}=true\t# АР-60\n",
+    "colon": f"FEELINGS_ENV: staging\n{FLAG}: true\n",
 }
 
 
@@ -853,7 +899,7 @@ def test_ps_and_api_never_open_unverified_outside_staging(
         assert PS_TRUE.match(api_env[FLAG])
     ps = _ps_decision(text, verified)
     if ps == "warn":
-        assert _ps_read_dotenv(text)["feelings_env"] == "staging"
+        assert _ps_read_dotenv(text)["FEELINGS_ENV"] == "staging"
 
 
 @needs_compose
@@ -864,15 +910,20 @@ def test_ps_and_api_never_open_unverified_outside_staging(
         "production",
         "spaces",
         "env-twice-last-prod",
-        pytest.param(
-            "lowercase-flag",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="A8-АР60-D2 MINOR: строчное имя флага в .env — Start-Local (хеш-таблица "
-                "без учёта регистра) пишет «запуск разрешён», а compose (с учётом регистра) "
-                "передаёт api false: API не стартует (АР-33), скрипт этого не предупредил",
-            ),
-        ),
+        # A8-АР60-D2 и ревью MINOR-4 закрыты (A2): Read-DotEnv читает .env как compose —
+        # имена с учётом регистра, кавычки снимаются, « #…» без кавычек — комментарий, «export ».
+        "lowercase-flag",
+        "quoted-flag",
+        "quoted-env",
+        "comment-after",
+        "export",
+        "lower-env-twin",
+        "cyrillic-env",
+        "single-quoted",
+        "escaped-quoted-env",
+        "lower-env-only",
+        "tab-comment",
+        "colon",
     ],
 )
 def test_ps_decision_agrees_with_api(tmp_path: Path, variant: str) -> None:

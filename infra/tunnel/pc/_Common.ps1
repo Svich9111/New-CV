@@ -22,13 +22,41 @@ function Write-Ok([string]$Text) { Write-Host "  OK  $Text" -ForegroundColor Gre
 function Write-Bad([string]$Text) { Write-Host "  !!  $Text" -ForegroundColor Red }
 
 function Read-DotEnv {
-    # .env -> хеш-таблица имя -> значение (строки «# …» и без «=» пропускаются).
-    $values = @{}
+    # .env -> хеш-таблица имя -> значение так, как .env читает docker compose (A8-АР60-D2, ревью
+    # АР-60 MINOR-4), — иначе решение скрипта расходится с тем, что получит api:
+    # - имена с учётом регистра (feelings_env и FEELINGS_ENV — разные), последняя запись побеждает;
+    # - пустые строки и «# …» пропускаются; «export » в начале и пробелы вокруг имени отбрасываются;
+    #   имя — до первого «=» или «:»;
+    # - '…' — как есть; "…" — с экранированием \n \r \t \" \\ \$; после закрывающей кавычки — комментарий;
+    # - без кавычек — до « #» (пробел и решётка), пробелы по краям отбрасываются.
+    # Подстановка ${…} и многострочные значения не поддерживаются (в .env ПК их нет).
+    $values = [Collections.Hashtable]::new([StringComparer]::Ordinal)
     if (-not (Test-Path $EnvFile)) { return $values }
-    foreach ($line in [IO.File]::ReadAllLines($EnvFile)) {
-        if ($line.StartsWith('#') -or -not $line.Contains('=')) { continue }
-        $i = $line.IndexOf('=')
-        $values[$line.Substring(0, $i).Trim()] = $line.Substring($i + 1).Trim()
+    $unescape = [Text.RegularExpressions.MatchEvaluator] {
+        param($e)
+        switch -CaseSensitive ($e.Groups[1].Value) {
+            'n' { "`n" } 'r' { "`r" } 't' { "`t" }
+            '"' { '"' } '\' { '\' } '$' { '$' }
+            default { $e.Value }
+        }
+    }
+    foreach ($raw in [IO.File]::ReadAllLines($EnvFile)) {
+        $line = $raw.Trim()
+        if ($line -eq '' -or $line.StartsWith('#')) { continue }
+        if ($line -cmatch '^export\s+') { $line = $line.Substring($Matches[0].Length) }
+        $i = $line.IndexOfAny([char[]]'=:')
+        if ($i -lt 1) { continue }
+        $name = $line.Substring(0, $i).Trim()
+        $rest = $line.Substring($i + 1).Trim()
+        if ($rest.StartsWith("'") -and $rest.IndexOf("'", 1) -gt 0) {
+            $value = $rest.Substring(1, $rest.IndexOf("'", 1) - 1)
+        } elseif ($rest.StartsWith('"') -and ($m = [regex]::Match($rest, '^"((?:[^"\\]|\\.)*)"')).Success) {
+            $value = [regex]::Replace($m.Groups[1].Value, '\\(.)', $unescape)
+        } else {
+            $c = $rest.IndexOf(' #')
+            $value = if ($c -ge 0) { $rest.Substring(0, $c).TrimEnd() } else { $rest }
+        }
+        $values[$name] = $value
     }
     return $values
 }

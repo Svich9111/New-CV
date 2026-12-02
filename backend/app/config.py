@@ -1,15 +1,46 @@
 """Настройки приложения. Все секреты — только из переменных окружения (CLAUDE.md)."""
 
+import os
 import re
+from collections.abc import Mapping
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlsplit
 
+from dotenv import dotenv_values
 from pydantic import Field, SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+ENV_PREFIX = "FEELINGS_"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="FEELINGS_", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", env_prefix=ENV_PREFIX, extra="ignore")
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Имена переменных по-прежнему без учёта регистра, но у «двойников» одного имени в разном
+        регистре (A8-АР60-D1) побеждает точное имя в верхнем регистре — то, что видят точка входа
+        стенда (env-guard), compose и скрипты оператора; без него разные значения — отказ старта."""
+        if isinstance(env_settings, EnvSettingsSource):
+            env_settings.env_vars = _settings_vars(env_settings, os.environ)
+        if isinstance(dotenv_settings, DotEnvSettingsSource):
+            raw = _read_dotenv(dotenv_settings)
+            dotenv_settings.env_vars = _settings_vars(dotenv_settings, raw)
+        return init_settings, env_settings, dotenv_settings, file_secret_settings
 
     # По умолчанию — продуктив (ревью 2.1 э.2 MINOR-4): сервер без явного FEELINGS_ENV
     # выполняет все проверки продуктива (АР-33 — проверенные контакты помощи) и не даёт
@@ -100,6 +131,61 @@ MIN_SESSION_SECRET_LEN = 32
 
 class ConfigError(Exception):
     pass
+
+
+def fold_case_twins(raw: Mapping[str, str | None]) -> dict[str, str | None]:
+    """Переменные (окружение или ``.env``) → имена в нижнем регистре, как их ищет pydantic-settings
+    без учёта регистра. Для имён с префиксом ``FEELINGS_`` в нескольких написаниях: точное имя в
+    верхнем регистре побеждает; без него разные значения — ``ConfigError`` (в тексте только имена,
+    значения могут быть секретами). Прочие имена — как в pydantic-settings (побеждает последнее)."""
+    groups: dict[str, dict[str, str | None]] = {}
+    for name, value in raw.items():
+        groups.setdefault(name.lower(), {})[name] = value
+    out: dict[str, str | None] = {}
+    for low, variants in groups.items():
+        canonical = low.upper()
+        if canonical in variants:
+            out[low] = variants[canonical]
+            continue
+        values = list(variants.values())
+        if canonical.startswith(ENV_PREFIX) and len(set(values)) > 1:
+            names = ", ".join(sorted(variants))
+            raise ConfigError(
+                f"conflicting variables differing only in case: {names}; use {canonical}"
+            )
+        out[low] = values[-1]
+    return out
+
+
+def _settings_vars(
+    source: EnvSettingsSource, raw: Mapping[str, str | None]
+) -> dict[str, str | None]:
+    """Как ``parse_env_vars`` pydantic-settings (пустые значения, строка-None), но со свёрткой
+    двойников ``fold_case_twins``."""
+    out: dict[str, str | None] = {}
+    for name, value in fold_case_twins(raw).items():
+        if source.env_ignore_empty and value == "":
+            continue
+        out[name] = None if value is not None and value == source.env_parse_none_str else value
+    return out
+
+
+def _read_dotenv(source: DotEnvSettingsSource) -> dict[str, str | None]:
+    """Файлы ``.env`` источника без свёртки регистра (python-dotenv, как в pydantic-settings);
+    последующий файл перекрывает то же имя. Поиск в родительских каталогах не поддерживается."""
+    if source.env_file_depth:
+        raise ConfigError("env_file_depth is not supported by app.config.Settings")
+    files = source.env_file
+    if files is None:
+        return {}
+    if isinstance(files, (str, os.PathLike)):
+        files = [files]
+    raw: dict[str, str | None] = {}
+    for item in files:
+        path = Path(item).expanduser()
+        if path.is_file() or path.is_fifo():
+            raw.update(dotenv_values(path, encoding=source.env_file_encoding))
+    return raw
 
 
 def check_auth_config(settings: Settings) -> None:
