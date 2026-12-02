@@ -41,7 +41,9 @@ x-hardening: &hardening
 # процесса, а `dc up -d` сообщает о сбое (caddy ждёт healthy api). Команда сервиса — в "$@".
 # Модель (задача 5.0-stub): у сервисов с OPENROUTER_API_KEY в окружении (api и воркеры модели)
 # пустой ключ — тоже код 64, если не включена модель-заглушка FEELINGS_LLM_PROVIDER=stub;
-# заглушка при production — код 64 (сервер отклоняет её и сам: app.config.check_llm_config).
+# заглушка при production — код 64, при staging без FEELINGS_LLM_STUB_ACK=true (истинные написания
+# — как у разбора bool сервером) — тоже код 64 (сервер отклоняет то и другое и сам:
+# app.config.check_llm_config; точка входа — ранний и заметный отказ, A6 MINOR-1).
 # У сервисов без этой переменной (worker-notify, migrate) проверка ключа не действует.
 x-backend: &backend
   <<: *hardening
@@ -56,7 +58,9 @@ x-backend: &backend
       case "$$FEELINGS_ENV" in staging|production) ;;
       *) echo "FEELINGS_ENV=$$FEELINGS_ENV: на стенде допустимы только staging и production (docs/DEPLOY.md §12)" >&2; exit 64 ;; esac;
       case "$${FEELINGS_LLM_PROVIDER-}" in
-      stub) if [ "$$FEELINGS_ENV" = production ]; then echo "FEELINGS_LLM_PROVIDER=stub (модель-заглушка) запрещён при FEELINGS_ENV=production (задача 5.0-stub)" >&2; exit 64; fi ;;
+      stub) if [ "$$FEELINGS_ENV" = production ]; then echo "FEELINGS_LLM_PROVIDER=stub (модель-заглушка) запрещён при FEELINGS_ENV=production (задача 5.0-stub)" >&2; exit 64; fi;
+      case "$${FEELINGS_LLM_STUB_ACK-}" in 1|[Tt]|[Yy]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) ;;
+      *) echo "FEELINGS_LLM_PROVIDER=stub при FEELINGS_ENV=staging — только с FEELINGS_LLM_STUB_ACK=true (docs/LOCAL.md, «Без ключа модели»)" >&2; exit 64 ;; esac ;;
       ""|openrouter) if [ "$${OPENROUTER_API_KEY+set}" = set ] && [ -z "$$OPENROUTER_API_KEY" ]; then echo "OPENROUTER_API_KEY пуст: задайте ключ OpenRouter (или FEELINGS_LLM_PROVIDER=stub — не в production, docs/LOCAL.md)" >&2; exit 64; fi ;;
       *) echo "FEELINGS_LLM_PROVIDER: допустимы только openrouter и stub" >&2; exit 64 ;; esac;
       exec "$$@"
@@ -179,6 +183,15 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FEELINGS_ADMIN_TOKEN_SHA256: ${FEELINGS_ADMIN_TOKEN_SHA256:-}
       FEELINGS_CHAT_DAILY_LIMIT: ${FEELINGS_CHAT_DAILY_LIMIT:-100}
+      # Дневные лимиты черновиков и отправки, неудачные входы в админ-API (ревью 5.3, АР-61).
+      FEELINGS_DRAFT_LIMITS_ENABLED: ${FEELINGS_DRAFT_LIMITS_ENABLED:-true}
+      FEELINGS_DRAFT_DAILY_LIMIT: ${FEELINGS_DRAFT_DAILY_LIMIT:-50}
+      FEELINGS_SEND_DAILY_LIMIT: ${FEELINGS_SEND_DAILY_LIMIT:-30}
+      FEELINGS_ADMIN_AUTH_LIMIT_ENABLED: ${FEELINGS_ADMIN_AUTH_LIMIT_ENABLED:-true}
+      FEELINGS_ADMIN_AUTH_FAIL_PER_IP: ${FEELINGS_ADMIN_AUTH_FAIL_PER_IP:-10}
+      FEELINGS_ADMIN_AUTH_FAIL_IP_WINDOW_S: ${FEELINGS_ADMIN_AUTH_FAIL_IP_WINDOW_S:-900}
+      FEELINGS_ADMIN_AUTH_FAIL_TOTAL: ${FEELINGS_ADMIN_AUTH_FAIL_TOTAL:-100}
+      FEELINGS_ADMIN_AUTH_FAIL_TOTAL_WINDOW_S: ${FEELINGS_ADMIN_AUTH_FAIL_TOTAL_WINDOW_S:-3600}
       FEELINGS_MAX_REQUEST_BODY_BYTES: ${FEELINGS_MAX_REQUEST_BODY_BYTES:-1048576}
     healthcheck:
       test:

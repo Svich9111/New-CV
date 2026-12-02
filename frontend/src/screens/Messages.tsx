@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import { helpNote } from "../api/help";
-import { errorText } from "../api/messages";
+import { errorText, isDailyLimit } from "../api/messages";
 import type { ExportText, HelpContact, PartnerMessage } from "../api/types";
 import { useApp } from "../app/store";
 import { CRISIS_BLOCKS, withheldCrisisBlocks } from "../couple/crisis";
@@ -105,7 +105,7 @@ function markRead(couple: CoupleSession, api: ReturnType<typeof useApp>["api"], 
 }
 
 /** «Отправить снова» под своим сообщением: идёт запрос или его итог (ошибка — подписью, `role="alert"`). */
-type ResendState = { busy: boolean; error?: string; notResendable?: boolean };
+type ResendState = { busy: boolean; error?: string; notResendable?: boolean; limited?: boolean };
 
 /** Причины, при которых сервер повторяет тот же одобренный текст (Б-86, АР-58 п.2). */
 const RESENDABLE: ReadonlySet<string> = new Set(["pipeline_error", "attempts_exhausted"]);
@@ -175,7 +175,9 @@ function Outgoing({
           {reason !== null && RESENDABLE.has(reason) && (
             <>
               {resend?.error && <Notice kind="error">{resend.error}</Notice>}
-              {resend?.notResendable ? (
+              {/* Дневной лимит отправок (АР-61): отказ до проверки безопасности конвейера — строка о помощи (§2 п.7). */}
+              {resend?.limited && <HelpLine onHelp={onHelp} />}
+              {resend?.limited ? null : resend?.notResendable ? (
                 <button type="button" className="btn btn--ghost" onClick={onChat}>
                   Подготовить заново
                 </button>
@@ -401,8 +403,9 @@ export function Messages() {
   /**
    * «Отправить снова» (Б-86): тот же одобренный текст снова в конвейер. Только по нажатию; пока запрос идёт, повторное
    * нажатие ничего не шлёт. 202 — статус из ответа («Обрабатывается»); 409 `not_resendable` — подпись и «Подготовить
-   * заново»; 404 — сообщения больше нет в ленте: лента загружается заново; прочие ошибки — подпись, кнопка остаётся
-   * (повтор безопасен: сервер ставит сообщение один раз).
+   * заново»; 404 — сообщения больше нет в ленте: лента загружается заново; 429 — дневной лимит отправок (АР-61):
+   * подпись со сроком и строка о помощи, кнопки нет до нового открытия ленты; прочие ошибки — подпись, кнопка
+   * остаётся (повтор безопасен: сервер ставит сообщение один раз).
    */
   const resend = async (m: PartnerMessage) => {
     if (resending.current.has(m.id)) return;
@@ -437,7 +440,9 @@ export function Messages() {
         return;
       }
       const notResendable = e instanceof ApiError && e.code === "not_resendable";
-      setResends((r) => ({ ...r, [m.id]: { busy: false, error: text, notResendable } }));
+      // Дневной лимит: сегодня повтор не поможет — кнопка не предлагается; сообщение остаётся в ленте как было.
+      const limited = e instanceof ApiError && isDailyLimit(e.code, "messageResend");
+      setResends((r) => ({ ...r, [m.id]: { busy: false, error: text, notResendable, limited } }));
       setResendLive("");
     } finally {
       resending.current.delete(m.id);

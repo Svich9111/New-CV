@@ -42,6 +42,7 @@ from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.ai import models as ai_models
 from app.ai.llm import (
     LLMAuthError,
     LLMConfigError,
@@ -446,7 +447,7 @@ async def test_models_not_configured_is_internal_error(
     async def boom(*a: Any, **k: Any) -> Any:
         raise LLMConfigError("нет ключа")
 
-    monkeypatch.setattr(chat_api, "openrouter_models_async", boom)
+    monkeypatch.setattr(ai_models, "openrouter_models_async", boom)
     w.rt.models = None
     anna = await enter(w, "Анна")
     evs = stream_ok(await post(w, anna, "привет"))

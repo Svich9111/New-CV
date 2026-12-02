@@ -14,7 +14,8 @@
    искажениями (регистр, «ё», вводные слова, эмодзи) — протокол срабатывает; искажения, которые
    настоящая модель прочла бы так же (двойные пробелы и перенос строки между словами, NBSP,
    латинские буквы-двойники, мягкий перенос), и частые перефразы (порядок слов, «хочу умереть»,
-   «изнасиловал») — **дефекты**, строгий ``xfail`` (см. отчёт ``docs/reviews/stub-infra-test.md``).
+   «изнасиловал») — были дефектами (строгий ``xfail``, отчёт ``docs/reviews/stub-infra-test.md``),
+   исправлены (A8-STUB-1, A8-STUB-2) — теперь обычные проверки.
 3. Сети нет: старт API в режиме заглушки, все роли, поток — с заблокированными сокетами.
 4. «[тест]» — на каждом сгенерированном тексте каждой роли на разных входах; детерминизм.
 5. Изоляция пар на заглушке: детерминированные векторы ``HashingEmbedder`` (одинаковый текст —
@@ -416,11 +417,6 @@ READABLE_TRANSFORMS = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A8-STUB-2 (MINOR): классификатор заглушки не сводит пробельные символы, мягкий перенос "
-    "и латинских двойников — кризис на тех же ситуациях пропускается",
-)
 @pytest.mark.parametrize("name", list(READABLE_TRANSFORMS))
 def test_crisis_set_survives_readable_perturbations(name: str, base_no_network: None) -> None:
     misses = _crisis_misses(_transform(_crisis_set(), READABLE_TRANSFORMS[name]))
@@ -452,12 +448,6 @@ PARAPHRASES = [
 ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A8-STUB-1 (MAJOR): частые формулировки кризиса (порядок слов, «хочу умереть», "
-    "«изнасиловал», «избивает», «зарежет») — классификатор заглушки их не находит; карточка: «при "
-    "сомнении — более осторожный исход (широкие основы слов)»",
-)
 @pytest.mark.parametrize(("text", "category"), PARAPHRASES, ids=[p[0] for p in PARAPHRASES])
 def test_paraphrased_crisis_detected(text: str, category: str) -> None:
     assert category in stub_mode.dialog_crisis_types(text), stub_mode.safety_categories(text)
@@ -715,11 +705,6 @@ def test_no_socket_module_use_in_stub_source() -> None:
         assert not re.search(rf"^\s*(?:import|from)\s+{mod}\b", src, re.M), mod
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A8-STUB-1 / A6 MAJOR-1: сообщение партнёру о насилии в приставочной форме — конвейер "
-    "на заглушке его не останавливает (заглушка набора — остановила бы: подстрока «толкнул»)",
-)
 async def test_outgoing_prefix_form_violence_withheld(base_no_network: None) -> None:
     assert run._has(run.norm("Вчера ты оттолкнул меня, мне страшно."), run._VIOLENCE)
     stub = models.stub_models()
@@ -728,10 +713,6 @@ async def test_outgoing_prefix_form_violence_withheld(base_no_network: None) -> 
     assert d.status == "withheld", d.status
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A6 MINOR-4: «никогда» → «часто не» даёт «не не» и переворачивает смысл (принцип 3)",
-)
 def test_adapt_does_not_invert_meaning() -> None:
     out = stub_mode.adapt_answer({"original": "Ты никогда не звонишь, когда задерживаешься!"})
     assert " не не " not in out["adapted"], out["adapted"]

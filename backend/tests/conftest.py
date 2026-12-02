@@ -93,6 +93,19 @@ def _encryption_keys_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FEELINGS_MEMORY_FINGERPRINT_KEY", TEST_FINGERPRINT_KEY)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_admin_guard() -> None:
+    """Счётчик неудачных входов администратора (ревью 5.3 MINOR-2, АР-61; по умолчанию включён)
+    живёт в ``app.state`` процесса: без сброса 401 из прежних тестов копились бы до порога, и
+    чужой тест получал бы 429. Каждому тесту — свой пустой счётчик в памяти (тесты порога
+    создают свой — ``tests/test_admin_guard_5_3.py``)."""
+    main = sys.modules.get("app.main")
+    if main is not None:
+        from app.api.admin_kb import AdminGuard
+
+        main.app.state.admin_guard = AdminGuard()
+
+
 # ---------------------------------------------------------------- набор выпуска «изоляция» (4.3)
 # Маркер ``isolation`` на существующих тестах — по перечню ``tests/_isolation_set.py`` (без правки
 # их файлов); новые ``test_isolation_release*.py`` помечены сами. ``--isolation-min=N`` — режим

@@ -140,24 +140,35 @@ SERVED_STATUSES = {
     ("delete", "/memory/{memory_id}"): {"204", "401", "404"},
     # 2.6 этап 2 (app/api/admin_kb.py, tests/test_admin_kb_api.py; АР-39): вход администратора —
     # 401 (нет/неизвестный токен), 403 admin_only (сессия Mini App); 413 — и предел тела запроса.
-    ("get", "/admin/kb/documents"): {"200", "401", "403"},
-    ("post", "/admin/kb/documents"): {"202", "401", "403", "409", "413", "415", "422"},
-    ("delete", "/admin/kb/documents/{document_id}"): {"204", "401", "403", "404"},
+    # 5.3 (ревью MINOR-2, АР-61): 429 `rate_limited` — порог неудачных входов (AdminGuard).
+    ("get", "/admin/kb/documents"): {"200", "401", "403", "429"},
+    ("post", "/admin/kb/documents"): {"202", "401", "403", "409", "413", "415", "422", "429"},
+    ("delete", "/admin/kb/documents/{document_id}"): {"204", "401", "403", "404", "429"},
     # 3.3 (app/api/couple_messages.py, tests/test_couple_messages_api.py; АР-11, АР-25, АР-40):
     # все три — 401 и 403 onboarding_required; лента — 422 (курсор, limit); «прочитано» — 404.
     ("get", "/couple/messages"): {"200", "401", "403", "422"},
     ("get", "/couple/messages/{message_id}/original"): {"200", "401", "403", "404", "409"},
     ("post", "/couple/messages/{message_id}/read"): {"204", "401", "403", "404"},
     # 3.1 (app/api/drafts.py, tests/test_drafts_api.py; АР-40). 402 у send — с этапа 4.
-    ("post", "/drafts"): {"200", "201", "401", "403", "409", "422", "503"},
+    # 5.3 (ревью MAJOR-1, АР-61): 429 — дневные лимиты черновиков и отправки (app/api/limits.py).
+    ("post", "/drafts"): {"200", "201", "401", "403", "409", "422", "429", "503"},
     ("get", "/drafts/{draft_id}"): {"200", "401", "403", "404"},
     ("patch", "/drafts/{draft_id}"): {"200", "401", "403", "404", "409", "422"},
-    ("post", "/drafts/{draft_id}/regenerate"): {"200", "401", "403", "404", "409", "422", "503"},
+    ("post", "/drafts/{draft_id}/regenerate"): {
+        "200",
+        "401",
+        "403",
+        "404",
+        "409",
+        "422",
+        "429",
+        "503",
+    },
     ("post", "/drafts/{draft_id}/reject"): {"204", "401", "403", "404", "409"},
-    ("post", "/drafts/{draft_id}/send"): {"202", "401", "403", "404", "409", "422"},
+    ("post", "/drafts/{draft_id}/send"): {"202", "401", "403", "404", "409", "422", "429"},
     # 0022 (АР-56, дополнение): свои незавершённые черновики; «Отправить снова» (Б-86).
     ("get", "/drafts"): {"200", "401", "403", "422"},
-    ("post", "/couple/messages/{message_id}/resend"): {"202", "401", "403", "404", "409"},
+    ("post", "/couple/messages/{message_id}/resend"): {"202", "401", "403", "404", "409", "429"},
 }
 
 
@@ -521,3 +532,41 @@ def test_subscription_contract() -> None:
     assert "402" in paths["/drafts/{draft_id}/send"]["post"]["responses"]
     assert "402" in paths["/chat/messages"]["post"]["responses"]
     assert "402" not in post["responses"]  # оплатить можно и без доступа
+
+
+def test_rate_limits_5_3_declared() -> None:
+    """5.3 (ревью MAJOR-1, MINOR-2; АР-61): 429 `rate_limited` у черновиков, отправки и
+    админ-API — с обязательным целым `Retry-After` ≥ 1 и `no-store`; черновики и отправка —
+    разные счётчики (свои ответы), send и resend — общий."""
+    spec = _spec()
+    paths = spec["paths"]
+    expected = {
+        ("post", "/drafts"): "DraftRateLimited",
+        ("post", "/drafts/{draft_id}/regenerate"): "DraftRateLimited",
+        ("post", "/drafts/{draft_id}/send"): "SendRateLimited",
+        ("post", "/couple/messages/{message_id}/resend"): "SendRateLimited",
+        ("get", "/admin/kb/documents"): "AdminRateLimited",
+        ("post", "/admin/kb/documents"): "AdminRateLimited",
+        ("delete", "/admin/kb/documents/{document_id}"): "AdminRateLimited",
+    }
+    for (method, path), name in expected.items():
+        ref = {"$ref": f"#/components/responses/{name}"}
+        assert paths[path][method]["responses"]["429"] == ref, (method, path)
+    for name in set(expected.values()):
+        response = spec["components"]["responses"][name]
+        assert _example_codes(response) == ["rate_limited"], name
+        retry = response["headers"]["Retry-After"]
+        assert retry["required"] is True
+        assert retry["schema"] == {"type": "integer", "minimum": 1}, name
+        assert response["headers"]["Cache-Control"]["schema"]["const"] == "no-store", name
+    drafts = spec["components"]["responses"]["DraftRateLimited"]["description"]
+    sends = spec["components"]["responses"]["SendRateLimited"]["description"]
+    assert "Кризис не отклоняется" in drafts and "00:00 UTC" in str(
+        spec["components"]["responses"]["DraftRateLimited"]["headers"]
+    )
+    assert "Общий" in sends and "указание на помощь" in sends
+    # Без вердикта классификатора — 503 llm_unavailable с указанием на помощь (АР-61 п.1).
+    model_error = spec["components"]["responses"]["DraftModelError"]
+    examples = model_error["content"]["application/json"]["examples"]
+    assert "112" in examples["no_verdict"]["value"]["message"]
+    assert examples["no_verdict"]["value"]["code"] == "llm_unavailable"

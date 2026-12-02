@@ -917,8 +917,15 @@ export interface paths {
          *     показывает помощь, ничего не смягчается. Успех — **201** `Draft` (`kind: draft`).
          *
          *     Ошибки модели (АР-20, АР-27): 503 с понятным `message`; разговор не теряется, черновик не
-         *     записан, повтор безопасен. Ответ не кэшируется (`Cache-Control: no-store`). 402 до этапа 4
+         *     записан, повтор безопасен. **Без вердикта** второй линии (классификатор недоступен,
+         *     отказал или испортил ответ) черновик не составляется — кризис не исключён, модель-писатель
+         *     не вызывается: 503 `llm_unavailable`, `message` с указанием на помощь (ТЗ §9.3, §2 п.7;
+         *     DECISIONS АР-61 п.1). Ответ не кэшируется (`Cache-Control: no-store`). 402 до этапа 4
          *     не отдаётся (АР-40).
+         *
+         *     **429** `rate_limited` — дневной лимит черновиков (общий с `regenerate`, ТЗ §10,
+         *     АР-61 п.2): проверяется после второй линии, до модели-писателя; кризисный протокол
+         *     отдаётся и при исчерпанном лимите. Подробно — `DraftRateLimited`.
          */
         post: {
             parameters: {
@@ -962,6 +969,7 @@ export interface paths {
                 403: components["responses"]["OnboardingRequired"];
                 409: components["responses"]["DraftConflict"];
                 422: components["responses"]["DraftInvalid"];
+                429: components["responses"]["DraftRateLimited"];
                 503: components["responses"]["DraftModelError"];
             };
         };
@@ -1084,7 +1092,10 @@ export interface paths {
          *
          *     Кризис (ТЗ §9.3) — как у `POST /drafts`: **200** `DraftCrisis`, прежний черновик не
          *     меняется (`draft_id` в ответе — он). Успех — **200** `Draft` (версия +1). Различаются по
-         *     `kind`. Ошибки модели — 503, черновик прежний.
+         *     `kind`. Ошибки модели — 503, черновик прежний; без вердикта второй линии — 503
+         *     `llm_unavailable` с указанием на помощь, как у `POST /drafts`. 429 `rate_limited` —
+         *     дневной лимит черновиков, общий с `POST /drafts` (кризис не отклоняется;
+         *     `DraftRateLimited`).
          */
         post: {
             parameters: {
@@ -1120,6 +1131,7 @@ export interface paths {
                 404: components["responses"]["NotFound"];
                 409: components["responses"]["DraftConflict"];
                 422: components["responses"]["DraftInvalid"];
+                429: components["responses"]["DraftRateLimited"];
                 503: components["responses"]["DraftModelError"];
             };
         };
@@ -1207,6 +1219,9 @@ export interface paths {
          *     `not_editable` — черновик не `draft`/`approved` (уже отправлен или отклонён);
          *     `conflict_retry` (АР-24). 422 `bad_reply_target` — ответ не на своё входящее этой пары.
          *     402 `subscription_required` — с этапа 4 (ТЗ §11), до него не отдаётся (АР-40).
+         *     429 `rate_limited` — дневной лимит отправок партнёру, общий с «Отправить снова»
+         *     (ТЗ §10, АР-61 п.2): черновик остаётся `draft`, ничего не отправлено, `message` — с
+         *     указанием на помощь; засчитывается только принятое (202). Подробно — `SendRateLimited`.
          */
         post: {
             parameters: {
@@ -1240,6 +1255,7 @@ export interface paths {
                 404: components["responses"]["NotFound"];
                 409: components["responses"]["DraftConflict"];
                 422: components["responses"]["DraftInvalid"];
+                429: components["responses"]["SendRateLimited"];
             };
         };
         delete?: never;
@@ -1456,6 +1472,12 @@ export interface paths {
          *     несуществующее — неразличимо. Требует онбординга (403). Ответ не кэшируется.
          *     402 `subscription_required` не отдаётся (повтор уже одобренного сообщения, как и
          *     «Отправить» до этапа 4).
+         *
+         *     **429 `rate_limited`** — дневной лимит отправок партнёру, **общий** с
+         *     `POST /drafts/{draft_id}/send` (ТЗ §10, АР-61 п.2): ничего не поставлено, сообщение в
+         *     прежнем статусе, `message` — с указанием на помощь. Засчитывается только постановка в
+         *     конвейер; 202 повтора нажатия (без новой постановки) и ошибки 4xx не засчитываются.
+         *     Подробно — `SendRateLimited`.
          */
         post: {
             parameters: {
@@ -1491,6 +1513,7 @@ export interface paths {
                         "application/json": components["schemas"]["Error"];
                     };
                 };
+                429: components["responses"]["SendRateLimited"];
             };
         };
         delete?: never;
@@ -1845,6 +1868,7 @@ export interface paths {
                 };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["AdminOnly"];
+                429: components["responses"]["AdminRateLimited"];
             };
         };
         put?: never;
@@ -1922,6 +1946,7 @@ export interface paths {
                     };
                 };
                 422: components["responses"]["Validation"];
+                429: components["responses"]["AdminRateLimited"];
             };
         };
         delete?: never;
@@ -1969,6 +1994,7 @@ export interface paths {
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["AdminOnly"];
                 404: components["responses"]["NotFound"];
+                429: components["responses"]["AdminRateLimited"];
             };
         };
         options?: never;
@@ -2870,7 +2896,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Модель не дала черновик (АР-20, АР-27): `llm_unavailable` — недоступна, перегружена, исчерпан лимит поставщика, ответ испорчен или сервис не настроен; `llm_refusal` — модель отказалась. `message` — понятный текст (`LLMError.user_message`). Черновик не записан (прежний не изменён), разговор цел; повтор безопасен. */
+        /** @description Модель не дала черновик (АР-20, АР-27): `llm_unavailable` — недоступна, перегружена, исчерпан лимит поставщика, ответ испорчен или сервис не настроен; `llm_refusal` — модель отказалась. `message` — понятный текст (`LLMError.user_message`). Черновик не записан (прежний не изменён), разговор цел; повтор безопасен. Нет вердикта классификатора безопасности (вторая линия недоступна, отказала, испортила ответ) — тоже `llm_unavailable`, модель-писатель не вызывается, а `message` содержит указание на помощь (номера из `GET /help`; ТЗ §9.3, §2 п.7; DECISIONS АР-61 п.1); дневной лимит черновиков за такой запрос не засчитывается. */
         DraftModelError: {
             headers: {
                 [name: string]: unknown;
@@ -2940,6 +2966,42 @@ export interface components {
             headers: {
                 /** @description Целое число секунд (не меньше 1) до начала следующего окна лимита, когда реплика снова будет принята; окно и хранилище счётчика — решение A2 в отчёте задачи 2.1 */
                 "Retry-After": number;
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Код `rate_limited`: исчерпан дневной лимит черновиков пользователя (ТЗ §10; ревью 5.3 MAJOR-1, DECISIONS АР-61). Один счётчик на `POST /drafts` и `POST /drafts/{draft_id}/regenerate` (каждый запрос — классификатор и модель-писатель); окно — календарные сутки UTC, по умолчанию 50 в сутки (`FEELINGS_DRAFT_DAILY_LIMIT`). Проверка — после второй линии безопасности и до модели-писателя. Засчитывается принятый к составлению запрос — прошедший вторую линию без кризиса; итог писателя (черновик, 503, 422 `same_variant`, 409) на счётчик не влияет. Не засчитываются: запрос, получивший 429; запрос, отклонённый до второй линии (401, 403, 404, 409, 422); 503 без вердикта классификатора. **Кризис не отклоняется** (ТЗ §9.3, §2 п.7): при исчерпанном лимите кризисный протокол (200 `DraftCrisis`) отдаётся как обычно и засчитывается. Черновик не создан и не изменён (у `regenerate` — прежний), разговор цел. */
+        DraftRateLimited: {
+            headers: {
+                /** @description Целое число секунд (не меньше 1) до 00:00 UTC — начала следующего окна лимита */
+                "Retry-After": number;
+                "Cache-Control": "no-store";
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Код `rate_limited`: исчерпан дневной лимит отправок партнёру (ТЗ §10; ревью 5.3 MAJOR-1, DECISIONS АР-61). **Общий** счётчик на `POST /drafts/{draft_id}/send` и `POST /couple/messages/{message_id}/resend` (каждая постановка — конвейер получателя с вызовами модели); окно — календарные сутки UTC, по умолчанию 30 в сутки (`FEELINGS_SEND_DAILY_LIMIT`). Проверяется до функции БД — раньше 404/409/422 по состоянию черновика или сообщения (после 401, 403 и проверки формы запроса). Засчитывается принятое: 202 с постановкой в конвейер; дальнейшая остановка конвейером (`withheld`) засчитанное не возвращает. Отправка, которая ничего не отправила, не засчитывается: ответ 4xx/5xx функции БД, повтор нажатия «Отправить снова» (202 без новой постановки). Запрос, получивший 429, не засчитывается. Ничего не отправлено, черновик остаётся `draft` (можно отправить завтра), сообщение — в прежнем статусе. Проверка безопасности конвейера до текста не дошла, поэтому `message` **всегда** содержит указание на помощь (ТЗ §9.3, §2 п.7; номера — из списка `GET /help`). */
+        SendRateLimited: {
+            headers: {
+                /** @description Целое число секунд (не меньше 1) до 00:00 UTC — начала следующего окна лимита */
+                "Retry-After": number;
+                "Cache-Control": "no-store";
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description Код `rate_limited`: слишком много неудачных входов в админ-API (ADMIN.md §7; ревью 5.3 MINOR-2, DECISIONS АР-61). Неудача — ответ 401 (нет токена или токен неизвестен); 403 `admin_only` неудачей не считается. Порог — по адресу клиента (по умолчанию 10 за 15 мин, `FEELINGS_ADMIN_AUTH_FAIL_PER_IP`/`_IP_WINDOW_S`) или всего (100 за час, `FEELINGS_ADMIN_AUTH_FAIL_TOTAL`/`_TOTAL_WINDOW_S`). Проверяется до токена: на пороге 429 отдаётся **и с верным токеном** (иначе различие 429/200 подсказывало бы подбор), до конца окна. Ничего не изменено. Хранилище счётчика недоступно — проверка пропускается. */
+        AdminRateLimited: {
+            headers: {
+                /** @description Целое число секунд (не меньше 1) до конца окна, после которого вход снова проверяется */
+                "Retry-After": number;
+                "Cache-Control": "no-store";
                 [name: string]: unknown;
             };
             content: {

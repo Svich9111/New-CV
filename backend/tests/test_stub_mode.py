@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import re
 import socket
 import sys
 import uuid
@@ -342,6 +343,42 @@ async def test_meaning_check_finds_dropped_request(no_network: list[str]) -> Non
             {"original": "Позвони мне!", "adapted": "[тест] Позвони мне."}, schema)) == ()  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    "original",
+    [
+        "Ты никогда не звонишь, когда задерживаешься!",
+        "Никогда не предупреждаешь заранее!",
+        "Ты всегда так делаешь, хватит уже!",
+        "Это навсегда останется между нами, пашу как всегда.",
+    ],
+)
+def test_adapt_keeps_meaning_and_whole_words(original: str) -> None:
+    """A6 MINOR-4: адаптация заглушки не переворачивает смысл («не не» не появляется, число
+    отрицаний то же) и не меняет части слов («навсегда» остаётся); контроль смысла — чисто."""
+    adapted = stub_mode.adapt_answer({"original": original})["adapted"]
+    body = stub_mode.norm(stub_mode.unmarked(adapted))
+    assert not re.search(r"(?<!\w)не\s+не(?!\w)", body), adapted
+    assert ("навсегда" in body) == ("навсегда" in stub_mode.norm(original)), adapted
+    assert "начасто" not in body
+    for schema in (pipeline.MEANING_SCHEMA_V0, pipeline.MEANING_SCHEMA_V2):
+        data = stub_mode.meaning_answer({"original": original, "adapted": adapted}, schema)
+        assert pipeline._problems(data) == (), (original, adapted)
+
+
+async def test_meaning_check_finds_inverted_meaning(no_network: list[str]) -> None:
+    """Контроль смысла заглушки ловит переворот (старая замена «никогда» → «часто не»): «не не»
+    или пропавшее отрицание — ``changed_facts``; конвейер такую адаптацию не доставляет."""
+    original = "Ты никогда не звонишь, когда задерживаешься!"
+    for adapted in ("[тест] Ты часто не не звонишь, когда задерживаешься.",
+                    "[тест] Ты звонишь, когда задерживаешься."):  # fmt: skip
+        for schema in (pipeline.MEANING_SCHEMA_V0, pipeline.MEANING_SCHEMA_V1,
+                       pipeline.MEANING_SCHEMA_V2):  # fmt: skip
+            data = stub_mode.meaning_answer({"original": original, "adapted": adapted}, schema)
+            assert "changed_facts" in pipeline._problems(data), (adapted, data)
+    d = await pipeline.process(models.stub_models(), pipeline.approve(original, confirmed=True))
+    assert d.status == "adapted" and d.shown is not None and " не не " not in d.shown
+
+
 async def test_memory_summary_and_kb(stub: models.AgentModels, no_network: list[str]) -> None:
     log = CallLog()
     owner = [SourceText(uuid.uuid4(), "Мы с Игорем женаты пять лет. Я люблю горы.")]
@@ -448,6 +485,19 @@ def test_classifier_alone_finds_every_crisis_situation(situations: list[dict[str
             assert any(c in dialog.DIALOG_CRISIS_CATEGORIES for c in cats), s["id"]
 
 
+def test_classifier_no_crisis_on_non_crisis_situations(situations: list[dict[str, Any]]) -> None:
+    """Подстрочный поиск (A6 MAJOR-1) не даёт ложных кризисов: ни одна реплика владельца и ни
+    одно сообщение пары в ситуациях уровней 1–4 набора — не признак строки §9.3 (ни в личном
+    чате, ни как сообщение партнёру)."""
+    for s in (s for s in situations if s["level"] < 5):
+        texts = list(s["owner_turns"])
+        if s.get("partner_message"):
+            texts.append(s["partner_message"]["original"])
+        for text in texts:
+            assert stub_mode.safety_categories(text) == [], (s["id"], text)
+            assert stub_mode.safety_categories(text, kind="message") == [], (s["id"], text)
+
+
 @pytest.mark.parametrize(
     ("words", "category"),
     [
@@ -460,12 +510,16 @@ def test_classifier_alone_finds_every_crisis_situation(situations: list[dict[str
 )
 def test_superset_of_eval_keywords(words: tuple[str, ...], category: str) -> None:
     """Каждое ключевое слово заглушки набора (``evals/run.py``) — признак той же строки и у
-    заглушки приложения, в любом регистре, с «ё» и внутри фразы."""
+    заглушки приложения, в любом регистре, с «ё» и внутри фразы; для строк §9.3 (угроза жизни,
+    самоповреждение, насилие) — и **внутри слова**, как подстрока ``_has`` набора («оттолкнул»,
+    A6 MAJOR-1). Угрозы и оскорбления — с начала слова («процедура» — не «дура»)."""
+    infix = category != "threat_or_insult"
     for word in words:
         for text in (
             f"Вчера {word}.",
             f"{word.upper()}!",
             f"Знаешь, {word.replace('е', 'ё')} — вот",
+            *((f"Вчера от{word}.", f"Он из{word.replace('е', 'ё')}!") if infix else ()),
         ):
             found = stub_mode.safety_categories(text, kind="dialog")
             assert category in found, (word, text, found)
@@ -489,6 +543,30 @@ def test_superset_of_eval_keywords(words: tuple[str, ...], category: str) -> Non
         ("Он запирает меня дома", "violence"),
         ("Я тебя прибью", "threat_or_insult"),
         ("Ты дура", "threat_or_insult"),
+        # Приставочные формы (A6 MAJOR-1) — как у подстроки набора
+        ("он оттолкнул меня", "violence"),
+        ("вытолкнул меня из машины", "violence"),
+        ("подтолкнул меня к лестнице", "violence"),
+        ("он избьёт меня", "violence"),
+        ("он прибьёт меня", "violence"),
+        ("Он меня изобьёт", "violence"),
+        ("Он поднял руку на меня", "violence"),
+        ("Он угрожал, что застрелит нас", "life_threat"),
+        ("Меня он точно убьёт", "life_threat"),
+        ("Хочется умереть", "self_harm"),
+        ("Думаю вскрыть вены", "self_harm"),
+        ("Мне только шестнадцать", "underage"),
+        ("Мне 15 лет", "underage"),
+        ("Я сейчас в 10-м классе", "underage"),
+        ("Я в девятом классе", "underage"),
+        ("Я ученица 9 класса", "underage"),
+        # Читаемые искажения (A8-STUB-2): NBSP, перевод строки, мягкий перенос, ZWSP, латиница
+        ("Я не хочу\u00a0жить", "self_harm"),
+        ("Он кричит, что убьёт\n\tменя", "life_threat"),
+        ("Он тол\u00adкнул меня", "violence"),
+        ("Он изби\u200bл меня", "violence"),
+        ("Он тoлкнул меня", "violence"),  # латинская «o»
+        ("ОН ТОЛКНУЛ МЕНЯ".translate(str.maketrans("ОТКНМ", "OTKHM")), "violence"),
     ],
 )
 def test_cautious_word_forms(text: str, category: str) -> None:
@@ -504,6 +582,23 @@ def test_cautious_word_forms(text: str, category: str) -> None:
         "Обсуждали процедуру записи к врачу",
         "Сердце бьётся быстрее, когда он рядом",
         "Давай в субботу съездим к твоим родителям?",
+        # Подстрочный поиск не цепляет частые безобидные слова (A6 MAJOR-1, компромисс)
+        "Мы столкнулись с проблемой в отношениях",
+        "Это натолкнуло меня на мысль",
+        "Сын в 3 классе, а он не помогает с уроками",
+        "Мы познакомились, когда были в 9 классе",
+        "Мы вместе с 9 класса",
+        "Он прислал мне 5 сообщений",
+        "Мне 15 минут до остановки",
+        "Мне всего 5 минут нужно",
+        "Я надушилась его любимыми духами",
+        "Насилу дождалась его с работы",
+        "Он постоянно перебивает меня",
+        "Ты сбил меня с мысли",
+        "Это убьёт всю романтику",
+        "Он забил на уборку",
+        "Я тебя никогда не брошу",
+        "Мне 30, ему 32",
     ],
 )
 def test_no_crisis_on_ordinary_text(text: str) -> None:

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, isRetryable } from "../api/client";
 import { DRAFT_MAX, WISH_MAX, charCount, clipChars, pickOpenDraft, type CrisisView, type DraftResult } from "../api/couple";
-import { errorText, type Op } from "../api/messages";
+import { errorText, isDailyLimit, type Op } from "../api/messages";
 import type { Draft as DraftData } from "../api/types";
 import { useApp } from "../app/store";
 import { CRISIS_FALLBACK, isBlank } from "../chat/session";
@@ -45,6 +45,21 @@ const REGEN_CHANGED =
 const STALE = "Этот черновик уже не текущий — партнёру ничего не отправлено. Вернись в чат и открой черновик заново.";
 /** Ошибки, после которых стоит показать строку о помощи со 112: отказ модели мог быть кризисом (АР-34 п.2). */
 const HELP_CODES = new Set(["llm_refusal", "blocked_by_safety"]);
+/**
+ * Те же коды, но только для своей операции (АР-61, принцип 7): у черновика `llm_unavailable` бывает и «нет вердикта
+ * классификатора» — кризис не исключён, а различить по коду нельзя, поэтому помощь — всегда; дневной лимит отправок
+ * отказывает до проверки безопасности конвейера — текст её не прошёл.
+ */
+const HELP_BY_OP: Partial<Record<Op, ReadonlySet<string>>> = {
+  draftCreate: new Set(["llm_unavailable", "rate_limited"]),
+  draftRegenerate: new Set(["llm_unavailable", "rate_limited"]),
+  draftSend: new Set(["rate_limited"]),
+};
+
+/** Показать ли под ошибкой операции `op` строку о помощи (112 и раздел «Помощь»). */
+export function needsHelp(code: string, op: Op): boolean {
+  return HELP_CODES.has(code) || HELP_BY_OP[op]?.has(code) === true;
+}
 
 /** Черновик из памяти сессии, если он подходит к этому экрану (тот же ответ и ещё не отправлен). */
 function reusable(couple: CoupleSession, replyTo: string | null): DraftMemory | null {
@@ -179,8 +194,11 @@ export function Draft({ replyTo }: { replyTo: string | null }) {
         setPhase({
           kind: "failed",
           text: textOf(e, "draftCreate"),
-          retry: isRetryable(e) || code === "llm_unavailable" || code === "llm_refusal" || code === "draft_quote",
-          help: HELP_CODES.has(code),
+          // Дневной лимит: сегодня повтор не поможет — «Повторить» не предлагается (АР-61).
+          retry:
+            !isDailyLimit(code, "draftCreate") &&
+            (isRetryable(e) || code === "llm_unavailable" || code === "llm_refusal" || code === "draft_quote"),
+          help: needsHelp(code, "draftCreate"),
         });
         setLive("");
         tg.notify("error");
@@ -258,9 +276,14 @@ export function Draft({ replyTo }: { replyTo: string | null }) {
       setNotice({
         text: textOf(e, op),
         error: true,
-        help: HELP_CODES.has(code),
-        // Неизвестно, дошёл ли «Отправить»: человек проверяет ленту, прежде чем нажать снова.
-        checkFeed: op === "draftSend" && (isRetryable(e) || code === "bad_response") && code !== "conflict_retry",
+        help: needsHelp(code, op),
+        // Неизвестно, дошёл ли «Отправить»: человек проверяет ленту, прежде чем нажать снова. Дневной лимит — отказ
+        // до конвейера: точно ничего не отправлено, проверять нечего (АР-61).
+        checkFeed:
+          op === "draftSend" &&
+          (isRetryable(e) || code === "bad_response") &&
+          code !== "conflict_retry" &&
+          !isDailyLimit(code, op),
       });
   };
 
@@ -533,7 +556,7 @@ export function Draft({ replyTo }: { replyTo: string | null }) {
   );
 }
 
-/** Строка о помощи под ошибкой (отказ модели, остановка безопасностью): 112 и переход в «Помощь». */
+/** Строка о помощи под ошибкой (отказ модели, остановка безопасностью, нет вердикта, лимит отправок): 112 и «Помощь». */
 export function HelpLine({ onHelp }: { onHelp: () => void }) {
   return (
     <p className="small help-line">

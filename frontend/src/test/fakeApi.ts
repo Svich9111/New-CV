@@ -593,6 +593,30 @@ export class FakeServer {
     this.draftTouched.set(id, ++this.touchSeq);
   }
 
+  /**
+   * Дневные лимиты (АР-61): сколько черновиков (`POST /drafts` и `regenerate`, общий счётчик) и отправок («Отправить»
+   * и «Отправить снова», общий счётчик) ещё примет сервер сегодня; `null` — без лимита. Сверх — 429 `rate_limited`
+   * с `Retry-After` до 00:00 UTC (`limitRetryAfter`). Кризис черновика лимитом не останавливается; 503 и 429 не
+   * засчитываются; «Отправить снова» без новой постановки — тоже.
+   */
+  draftsLeft: number | null = null;
+  sendsLeft: number | null = null;
+  limitRetryAfter: number | null = 5 * 3600;
+
+  /** Дневные лимиты черновиков и отправок (по умолчанию оба исчерпаны). */
+  dailyLimits(drafts: number | null = 0, sends: number | null = 0, retryAfter: number | null = 5 * 3600): this {
+    this.draftsLeft = drafts;
+    this.sendsLeft = sends;
+    this.limitRetryAfter = retryAfter;
+    return this;
+  }
+
+  private limited(kind: "drafts" | "sends"): Response {
+    const headers: Record<string, string> = { "Cache-Control": "no-store" };
+    if (this.limitRetryAfter !== null) headers["Retry-After"] = String(this.limitRetryAfter);
+    return json(429, kind === "drafts" ? DRAFT_LIMIT_BODY : SEND_LIMIT_BODY, headers);
+  }
+
   /** Следующий ответ модели на черновик или «другой вариант». */
   draftReply(r: DraftReply): this {
     this.draftReplies.push(r);
@@ -648,11 +672,15 @@ export class FakeServer {
       const replyTo = typeof b.reply_to_id === "string" ? b.reply_to_id : null;
       if (replyTo !== null && !this.replyTarget(replyTo)) return json(422, err("bad_reply_target", "Нельзя ответить на это сообщение"));
       if (!this.chat.some((c) => c.author === "owner")) return json(422, err("no_turns", "Сначала расскажите агенту, что хотите передать"));
+      // Лимит — после второй линии и до писателя: кризис и 503 без вердикта (сценарий `status`) идут мимо него.
+      const nextKind = this.draftReplies[0]?.kind ?? "draft";
+      if (nextKind === "draft" && this.draftsLeft !== null && this.draftsLeft <= 0) return this.limited("drafts");
       const r = this.draftReplies.shift() ?? { kind: "draft" };
-      if (r.kind === "status") return json(r.status, r.body);
+      if (r.kind === "status") return json(r.status, r.body, r.headers);
       if (r.kind === "crisis") {
         return json(200, { kind: "crisis", text: r.text ?? CRISIS_TEXT, contacts: r.contacts ?? this.help.contacts, draft_id: null, ...this.helpFlags(), ...(r.extra ?? {}) }, noStore);
       }
+      if (this.draftsLeft !== null) this.draftsLeft--;
       const d = this.addDraft({ reply_to_id: replyTo, ...(r.text !== undefined ? { text: r.text } : {}) });
       return json(201, d, noStore);
     }
@@ -679,11 +707,15 @@ export class FakeServer {
       if (!keysOnly("wish") || !(b.wish === undefined || (typeof b.wish === "string" && b.wish.length <= 500)))
         return json(422, err("validation_error", "Проверьте данные"));
       if (row.status !== "draft") return json(409, err("not_editable", "Этот черновик уже нельзя изменить"));
+      // Лимит — после второй линии и до писателя: кризис и 503 без вердикта (сценарий `status`) идут мимо него.
+      const nextKind = this.draftReplies[0]?.kind ?? "draft";
+      if (nextKind === "draft" && this.draftsLeft !== null && this.draftsLeft <= 0) return this.limited("drafts");
       const r = this.draftReplies.shift() ?? { kind: "draft" };
-      if (r.kind === "status") return json(r.status, r.body);
+      if (r.kind === "status") return json(r.status, r.body, r.headers);
       if (r.kind === "crisis") {
         return json(200, { kind: "crisis", text: r.text ?? CRISIS_TEXT, contacts: r.contacts ?? this.help.contacts, draft_id: id, ...this.helpFlags(), ...(r.extra ?? {}) }, noStore);
       }
+      if (this.draftsLeft !== null) this.draftsLeft--;
       const text = r.text ?? `Другой вариант ${row.version + 1}: мне важно, чтобы мы предупреждали друг друга об изменениях планов.`;
       if (text === row.text) return json(422, err("same_variant", "Другой вариант не получился — попробуйте уточнить пожелание"));
       const next: Draft = { ...row, text, version: row.version + 1 };
@@ -702,12 +734,15 @@ export class FakeServer {
     if (action === "send") {
       const v = b.expected_version;
       if (!keysOnly("expected_version") || typeof v !== "number" || !Number.isInteger(v) || v < 1) return json(422, err("validation_error", "Проверьте данные"));
+      // Лимит отправок — до функции БД (раньше 409/422 по состоянию черновика), АР-61.
+      if (this.sendsLeft !== null && this.sendsLeft <= 0) return this.limited("sends");
       if (row.status === "blocked") return json(422, err("blocked_by_safety", "Черновик остановлен проверкой безопасности"));
       if (row.status !== "draft" && row.status !== "approved") return json(409, err("not_editable", "Этот черновик уже нельзя изменить"));
       if (v !== row.version) return json(409, err("version_conflict", "Черновик изменился — проверьте текст ещё раз"));
       if (!this.coupleActive) return json(409, err("couple_not_active", "Пара не активна — отправить сообщение некому"));
       if (row.reply_to_id && !this.replyTarget(row.reply_to_id)) return json(422, err("bad_reply_target", "Нельзя ответить на это сообщение"));
       this.draftRows.set(id, { ...row, status: "sent" });
+      if (this.sendsLeft !== null) this.sendsLeft--;
       const msg = this.addFeed({ author: "me", original: row.text, status: "processing", reply_to_id: row.reply_to_id ?? null, draft_id: id });
       return json(202, this.view(msg));
     }
@@ -863,6 +898,7 @@ export class FakeServer {
    */
   private resend(id: string, body: unknown): Response {
     if (body !== undefined) return json(422, err("validation_error", "Проверьте данные"));
+    if (this.sendsLeft !== null && this.sendsLeft <= 0) return this.limited("sends");
     const r = this.feed.find((f) => f.id === id.toLowerCase());
     if (!r || r.author !== "me" || !this.visible(r)) return json(404, err("not_found", "Не найдено"));
     const noStore = { "Cache-Control": "no-store" };
@@ -871,6 +907,7 @@ export class FakeServer {
       return json(409, err("not_resendable", "Это сообщение нельзя отправить снова — подготовьте ответ заново вместе с агентом"));
     Object.assign(r, { status: "processing", withheld_reason: null, withheld_crisis: null, withheld_crisis_blocks: null });
     this.resent.set(r.id, (this.resent.get(r.id) ?? 0) + 1);
+    if (this.sendsLeft !== null) this.sendsLeft--;
     return json(202, this.view(r), noStore);
   }
 
@@ -946,7 +983,22 @@ export const CRISIS_TEXT =
 export type DraftReply =
   | { kind: "draft"; text?: string }
   | { kind: "crisis"; text?: string; contacts?: unknown; extra?: Record<string, unknown> }
-  | { kind: "status"; status: number; body: unknown };
+  | { kind: "status"; status: number; body: unknown; headers?: Record<string, string> };
+
+/** 503 `llm_unavailable` черновика без вердикта классификатора (АР-61 п.1, пример `no_verdict` контракта). */
+export const NO_VERDICT_BODY = {
+  code: "llm_unavailable",
+  message:
+    "Проверка безопасности сейчас недоступна, поэтому черновик не составлен. Разговор сохранён — попробуйте через минуту. Если вам сейчас тяжело или небезопасно — звоните 112; контакты служб помощи — в разделе «Помощь».",
+};
+/** 429 дневного лимита черновиков (`DraftRateLimited`). */
+export const DRAFT_LIMIT_BODY = { code: "rate_limited", message: "На сегодня лимит черновиков исчерпан — продолжим завтра" };
+/** 429 дневного лимита отправок (`SendRateLimited`): `message` всегда с указанием на помощь. */
+export const SEND_LIMIT_BODY = {
+  code: "rate_limited",
+  message:
+    "На сегодня лимит отправок партнёру исчерпан — черновик сохранён, продолжим завтра. Если вам сейчас тяжело или небезопасно — звоните 112; контакты служб помощи — в разделе «Помощь».",
+};
 
 export interface FeedRow {
   id: string;

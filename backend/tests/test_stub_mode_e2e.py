@@ -1,5 +1,5 @@
 """Режим «модель-заглушка» (задача 5.0-stub) сквозь приложение: API (чат потоком, черновик,
-«Отправить», лента, память) и настоящий воркер конвейера на тестовой БД, модели — из настроек
+«Отправить», лента, память) и настоящие воркеры конвейера, памяти и базы знаний на тестовой БД, модели — из настроек
 (``FEELINGS_LLM_PROVIDER=stub``, ``ChatRuntime`` без подставленных моделей), эмбеддер — из
 настроек (``HashingEmbedder``). Внешняя сеть заблокирована (разрешён только loopback тестовой
 БД); поставщик OpenRouter и его каталог цен не создаются вовсе.
@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.ai import models
@@ -31,8 +32,13 @@ from app.core import crypto
 from app.core.limits import MemoryDailyLimit
 from app.db import make_sessionmaker
 from app.main import app
+from app.repositories import kb_work
+from app.repositories import memory_work as mw
+from app.workers.kb import KbSettings, KbWorker
+from app.workers.memory import MemoryWorker, WorkerSettings
 from app.workers.pipeline import PipelineSettings, PipelineWorker
 from tests._isolation_kit import V1, Person, enter, mark, marks_in, pair_up, settings, su
+from tests.conftest import TEST_FP
 from tests.test_chat_a8 import KEYS
 from tests.test_chat_api_a8 import call, stream_ok
 from tests.test_pipeline_db import _park
@@ -280,4 +286,133 @@ async def test_stub_isolation_end_to_end_without_network(
     assert not marks_in(spy.seen("igor")) & private, marks_in(spy.seen("igor"))
     assert not marks_in("\n".join(env.seen["Игорь"])) & private
     # Каждый вызов модели — заглушка (ни одного другого поставщика).
+    assert spy.models_seen == {"stub-writer", "stub-classifier"}
+
+
+# =============================================================== воркеры памяти и БЗ (A6 MINOR-7)
+
+
+def _only(real: Any, key: Any, wanted: set[Any]) -> Any:
+    """Захват задач только этого теста: в общей тестовой БД есть задачи других модулей. Захват
+    повторяется, пока не набраны задачи всех ``wanted`` (они могут прийти в разных выдачах) или
+    выдача не опустеет; чужие задачи отпускает аренда."""
+
+    async def inner(*a: Any, **kw: Any) -> list[Any]:
+        mine: list[Any] = []
+        for _ in range(200):
+            got = await real(*a, **{**kw, "limit": 100})
+            mine += [c for c in got if key(c) in wanted]
+            if not got or {key(c) for c in mine} >= wanted:
+                break
+        return mine
+
+    return inner
+
+
+async def test_stub_memory_and_kb_workers_end_to_end(
+    env: Env,
+    spy: Spy,
+    sessionmaker: SM,
+    no_external_network: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Воркеры памяти и базы знаний на заглушке (критерий 6 карточки 5.0-stub): модели и эмбеддер
+    — из настроек (``configured_models``/``configured_embedder``, как в процессах воркеров), сети
+    нет. Память: реплики владельца и одобренное сообщение партнёра → записи «[тест]» с векторами
+    заглушки; личный чат автора в память получателя не попадает (§6.1, §9.2 п.1). БЗ: документ →
+    фрагменты с метками заглушки и векторами ``HashingEmbedder``."""
+    anna = await env.enter("Анна")
+    igor = await env.enter("Игорь")
+    await pair_up(env.engine, anna, igor)
+    m = {k: mark(k) for k in ("CHAT", "APPROVED", "KB")}
+
+    # --- Анна: личный чат и одобренное сообщение Игорю (через воркер конвейера)
+    spy.phase = "anna"
+    # Метки — в начале: запись памяти заглушки — первое предложение реплики.
+    await env.chat(anna, f"{m['CHAT']} Игорь опять отменил наши планы, мне обидно.")
+    ok = await _draft(env, anna, f"{m['APPROVED']} Ты опять отменил всё в последний момент!")
+    await _park(env.engine)
+    await _send(env, anna, ok)
+    stub = await models.configured_models(stub_settings())
+    spy.phase = "pipeline"
+    out = await PipelineWorker(
+        worker_sm=make_sessionmaker(env.engine), keys=KEYS, models=stub, prompt_set=V0,
+        settings=PipelineSettings(lease=timedelta(minutes=5), batch=20),
+    ).run_once()  # fmt: skip
+    assert [o.status for o in out] == ["delivered"], out
+    spy.phase = "igor"
+    await env.chat(igor, "Анна прислала сообщение, хочу ответить спокойно.")
+
+    # --- Воркер памяти: модели и эмбеддер — из настроек. Сессии и доставка — «в прошлом»
+    # (минимальная пауза сессии в БД — 1 минута).
+    ours = {anna.agent, igor.agent}
+    users = [anna.uid, igor.uid]
+    await su(env.engine, "UPDATE conversation_messages SET created_at = created_at - "
+             "interval '10 minutes' WHERE conversation_id IN (SELECT id FROM conversations "
+             "WHERE agent_id = ANY(:a))", a=list(ours))  # fmt: skip
+    await su(env.engine, "UPDATE partner_messages SET sent_at = sent_at - interval '10 minutes', "
+             "delivered_at = delivered_at - interval '10 minutes' WHERE recipient_id = ANY(:u)",
+             u=users)  # fmt: skip
+    monkeypatch.setattr(mw, "claim_extraction",
+                        _only(mw.claim_extraction, lambda c: c.agent_id, ours))  # fmt: skip
+    monkeypatch.setattr(mw, "claim_compaction",
+                        _only(mw.claim_compaction, lambda c: c.agent_id, ours))  # fmt: skip
+    spy.phase = "memory"
+    mem = MemoryWorker(
+        worker_sm=make_sessionmaker(env.engine), app_sm=sessionmaker, keys=KEYS,
+        fingerprints=TEST_FP, models=stub, embedder=models.configured_embedder(stub_settings()),
+        settings=WorkerSettings(session_gap=timedelta(minutes=1), lease=timedelta(seconds=2)),
+    )  # fmt: skip
+    done = await mem.run_once()
+    assert [o.kind for o in done].count("extract") >= 2, done  # Анна и Игорь
+    assert all(o.status == "done" for o in done if o.kind == "extract"), done
+
+    texts: dict[str, list[str]] = {}
+    for who in (anna, igor):
+        r = await env.req(who, "GET", "/memory")
+        assert r.status_code == 200, r.text
+        texts[who.label] = [i["text"] for i in r.json()["items"] if isinstance(i["text"], str)]
+        assert texts[who.label], who.label
+        assert all(t.startswith(TEST_MARK) for t in texts[who.label]), texts[who.label]
+    assert any(m["CHAT"] in t for t in texts["Анна"])  # своя реплика — в своей памяти
+    igor_mem = "\n".join(texts["Игорь"])
+    assert m["CHAT"] not in igor_mem  # личный чат Анны — не в памяти Игоря
+    assert m["APPROVED"] in igor_mem  # одобренное сообщение — да (from_partner)
+    rows = await su(env.engine, "SELECT DISTINCT embedding_model FROM memory_items "
+                    "WHERE agent_id = ANY(:a)", a=list(ours))  # fmt: skip
+    assert {r[0] for r in rows} == {HashingEmbedder.MODEL}
+    # Вход модели воркера памяти для Игоря не содержит личного Анны (только одобренное).
+    assert m["CHAT"] in spy.seen("memory")  # контроль: реплика Анны — во входе для Анны
+    for chunk in spy.inputs.get("memory", []):
+        if m["APPROVED"] in chunk and "Анна прислала" in chunk:
+            assert m["CHAT"] not in chunk
+
+    # --- Воркер БЗ: метки заглушки и векторы HashingEmbedder
+    body = " ".join([
+        "Деньги в паре часто становятся темой ссоры, когда партнёры не обсуждают бюджет заранее.",
+        "Разговор о деньгах проще начать с общей цели: на что пара хочет копить.",
+        f"Выдуманный текст для теста {m['KB']}.",
+    ])  # fmt: skip
+    async with env.engine.begin() as c:
+        await c.execute(sa_text("SET LOCAL ROLE feelings_admin"))
+        doc = uuid.UUID(str((await c.execute(
+            sa_text("SELECT admin_kb_upload(:t, NULL, 'ННО', 'выдуманный текст для теста', "
+                    "'txt', :s)"),
+            {"t": f"Выдуманная книга {uuid.uuid4().hex[:6]}", "s": body.encode()},
+        )).scalar_one()))  # fmt: skip
+    monkeypatch.setattr(kb_work, "claim_index",
+                        _only(kb_work.claim_index, lambda c: c.document_id, {doc}))  # fmt: skip
+    spy.phase = "kb"
+    kb = KbWorker(
+        worker_sm=make_sessionmaker(env.engine), models=stub,
+        embedder=models.configured_embedder(stub_settings()),
+        settings=KbSettings(lease=timedelta(seconds=30), isolate=False),
+    )  # fmt: skip
+    [indexed] = await kb.run_once()
+    assert indexed.status == "indexed" and indexed.chunks >= 1, indexed
+    chunks = await su(env.engine, "SELECT topic_tags, embedding_model FROM kb_chunks "
+                      "WHERE document_id = :d", d=doc)  # fmt: skip
+    assert chunks and all(r[1] == HashingEmbedder.MODEL for r in chunks)
+    assert any("деньги" in list(r[0]) for r in chunks), chunks
+    assert m["KB"] in spy.seen("kb")  # метки ставила заглушка (вход — фрагменты документа)
     assert spy.models_seen == {"stub-writer", "stub-classifier"}

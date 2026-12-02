@@ -8,8 +8,8 @@
 - `/drafts/{id}/send` и `/couple/messages/{id}/resend` — общий счётчик `send_daily_limit`;
   ничего не отправлено (4xx, повтор нажатия) — засчитанное возвращается; 429 — с указанием на
   помощь, сообщение партнёру не создаётся.
-- Пока A1 не добавил 429 этим путям в контракт, лимиты выключены по умолчанию (флаг), и
-  включённый по умолчанию флаг без 429 в контракте — красный тест.
+- 429 объявлен в контракте у всех четырёх путей (АР-61), лимиты включены по умолчанию;
+  выключенный по умолчанию флаг или 429 без объявления — красный тест.
 - Классификатор недоступен — черновик не составляется: 503 `llm_unavailable` с указанием на
   помощь, писатель не вызывается, лимит не тратится.
 
@@ -139,16 +139,22 @@ class NoVerdict(Model):
 # --------------------------------------------------------------------------- контракт и флаг
 
 
-def test_limits_off_by_default_until_contract_declares_429() -> None:
-    """Флаг включает 429, которых в контракте пока нет (карточка для A1): по умолчанию выключен;
-    включённый по умолчанию без 429 у всех четырёх путей — ошибка."""
-    s = Settings()
+def test_limits_on_by_default_and_contract_declares_429() -> None:
+    """Контракт объявляет 429 у всех четырёх путей (АР-61): флаг по умолчанию включён (без него
+    расходы на модель не ограничены), значения по умолчанию — 50/30; черновики — свой ответ
+    `DraftRateLimited`, send и resend — общий `SendRateLimited`."""
+    s = Settings(_env_file=None)
+    assert s.draft_limits_enabled is True
     assert (s.draft_daily_limit, s.send_daily_limit) == (50, 30)
-    if s.draft_limits_enabled:
-        for method, path in LIMITED_PATHS:
-            assert "429" in SPEC["paths"][path][method]["responses"], (method, path)
-    else:
-        assert s.draft_limits_enabled is False
+    refs = {
+        "/drafts": "DraftRateLimited",
+        "/drafts/{draft_id}/regenerate": "DraftRateLimited",
+        "/drafts/{draft_id}/send": "SendRateLimited",
+        "/couple/messages/{message_id}/resend": "SendRateLimited",
+    }
+    for method, path in LIMITED_PATHS:
+        responses = SPEC["paths"][path][method]["responses"]
+        assert responses.get("429") == {"$ref": f"#/components/responses/{refs[path]}"}, path
 
 
 async def test_flag_off_no_limit(env: Env) -> None:

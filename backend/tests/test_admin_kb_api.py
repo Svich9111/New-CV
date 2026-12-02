@@ -179,6 +179,9 @@ async def test_admin_auth_401_403_and_rotation(env: Env) -> None:
         {"Authorization": f"Bearer {secrets.token_urlsafe(32)}"},
         {"Authorization": f"Bearer {_sha(env.token)}"},  # хеш вместо токена — не токен
     ):
+        # 12 неудач с одного адреса перешли бы порог входов (10, АР-61) — здесь проверяются
+        # ответы 401, порог — в tests/test_admin_guard_5_3.py: счётчик заново на каждый вид.
+        app.state.admin_guard = admin_kb.AdminGuard()
         _error(await env.client.get(DOCS, headers=headers), 401, "unauthorized")
         _error(await upload(env, book(), headers=headers), 401, "unauthorized")
         _error(

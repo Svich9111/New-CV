@@ -65,7 +65,7 @@ from app.ai.dialog import OwnerContext, Turn
 from app.ai.embeddings import Embedder
 from app.ai.knowledge import KnowledgeBase
 from app.ai.llm import LLMError
-from app.ai.models import AgentModels, openrouter_models_async, stub_models, uses_stub
+from app.ai.models import AgentModels, configured_models
 from app.ai.prompts import V0, PromptSet, system_prompt
 from app.ai.summary import CompressionPolicy, compress_history
 from app.api.deps import AppSettings, Keys, OnboardedUser, SessionMaker, unauthorized
@@ -157,15 +157,10 @@ class ChatRuntime:
             return self.models
         async with self._models_lock:
             if self.models is None:
-                # FEELINGS_LLM_PROVIDER (5.0-stub): заглушка — без сети; stub в production —
-                # ConfigError (старт API это уже отклонил, ``main.lifespan``).
-                self.models = (
-                    stub_models()
-                    if uses_stub(settings)
-                    else await openrouter_models_async(
-                        settings.llm_writer_model, settings.llm_classifier_model
-                    )
-                )
+                # Поставщик выбирается в одном месте (``models.configured_models``, A6 MINOR-6):
+                # FEELINGS_LLM_PROVIDER=stub — заглушка без сети (с предупреждением в журнале);
+                # stub в production — ConfigError (старт API это уже отклонил, ``main.lifespan``).
+                self.models = await configured_models(settings)
         return self.models
 
     def spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task[None]:

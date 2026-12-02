@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app import help as help_mod
+from app.ai import models as ai_models
 from app.ai.llm import (
     LLMBadOutput,
     LLMConfigError,
@@ -120,7 +121,7 @@ async def test_no_models_over_limit_is_not_429(
     w.env.limit = 1
     anna = await enter(w, "Анна")
     assert stream_ok(await post(w, anna, "раз"))[-1][0] == "done"
-    monkeypatch.setattr(chat_api, "openrouter_models_async", boom)
+    monkeypatch.setattr(ai_models, "openrouter_models_async", boom)
     w.rt.models = None
     evs = stream_ok(await post(w, anna, "два"))
     assert evs[-1][0] == "error" and "112" in evs[-1][1]["message"]

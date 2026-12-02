@@ -6,7 +6,8 @@ MINOR-2) и проверка загружаемого файла вне цикл
   пользователя Mini App) неудачей не считается; другой адрес не затронут порогом адреса, но
   затронут общим порогом; в хранилище и журнале нет ни токена, ни адреса.
 - Хранилище недоступно — вход работает (проверка пропускается, ошибка — в журнал).
-- Флаг выключен по умолчанию (в контракте у `/admin/*` пока нет 429 — карточка для A1).
+- Флаг включён по умолчанию; 429 объявлен в контракте у всех путей `/admin/*` под входом
+  администратора (АР-61).
 - `detect_format` идёт в потоке: пока он работает, цикл событий обслуживает другие задачи.
 
 Данные выдуманные."""
@@ -24,6 +25,7 @@ from typing import Any
 import httpx
 import pytest
 import yaml
+from fastapi.routing import APIRoute
 
 from app.api import admin_kb
 from app.config import Settings, get_settings
@@ -81,17 +83,35 @@ def bad() -> dict[str, str]:
     return {"Authorization": "Bearer " + "x" * 43}
 
 
-def test_admin_limit_off_by_default_until_contract_declares_429() -> None:
-    s = Settings()
+def test_admin_limit_on_by_default_and_contract_declares_429() -> None:
+    """Флаг по умолчанию включён (АР-61), и каждый путь `/admin/*`, который сервер отдаёт под
+    входом администратора (`admin_access`), объявляет 429 `AdminRateLimited` в контракте —
+    новый админ-путь без 429 в контракте сделает тест красным."""
+    s = Settings(_env_file=None)
+    assert s.admin_auth_limit_enabled is True
     assert (s.admin_auth_fail_per_ip, s.admin_auth_fail_ip_window_s) == (10, 900)
     assert (s.admin_auth_fail_total, s.admin_auth_fail_total_window_s) == (100, 3600)
-    if s.admin_auth_limit_enabled:
-        for path, ops in SPEC["paths"].items():
-            if path.startswith("/admin/"):
-                for op in ops.values():
-                    assert "429" in op["responses"], path
-    else:
-        assert s.admin_auth_limit_enabled is False
+    # Маршруты админ-API (app.main подключает admin_kb.router с префиксом /api/v1; обход
+    # include_router — tests/test_contract.py::_served_routes подтверждает, что они отдаются).
+    served = [
+        (method.lower(), route)
+        for route in admin_kb.router.routes
+        if isinstance(route, APIRoute)
+        for method in (route.methods or set()) - {"HEAD", "OPTIONS"}
+    ]
+    assert len(served) >= 3, served
+    for method, route in served:
+        assert route.path.startswith("/admin/"), route.path
+        assert admin_kb.admin_access in _dependency_calls(route.dependant), route.path
+        declared = SPEC["paths"][route.path][method]["responses"].get("429")
+        assert declared == {"$ref": "#/components/responses/AdminRateLimited"}, route.path
+
+
+def _dependency_calls(dependant: Any) -> set[Any]:
+    calls = {dependant.call}
+    for sub in dependant.dependencies:
+        calls |= _dependency_calls(sub)
+    return calls
 
 
 async def test_flag_off_never_429(env: Env, guard: admin_kb.AdminGuard) -> None:

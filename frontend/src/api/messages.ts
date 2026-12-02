@@ -122,6 +122,8 @@ const DRAFT_SEND: Record<string, string> = {
   timeout: "Сервер не ответил вовремя — сообщение могло не уйти. Проверь ленту сообщений пары, прежде чем отправлять ещё раз.",
   internal: "Сбой на сервере — сообщение могло не уйти. Проверь ленту сообщений пары, прежде чем отправлять ещё раз.",
   bad_response: "Сервер ответил непонятно — сообщение могло уйти. Проверь ленту сообщений пары, прежде чем отправлять ещё раз.",
+  // Дневной лимит отправок (АР-61): сервер отказал до конвейера — точно ничего не ушло, проверять ленту не нужно.
+  rate_limited: "Лимит отправок на сегодня исчерпан — сообщение не отправлено, черновик сохранён.",
 };
 
 const BY_OP: Partial<Record<Op, Record<string, string>>> = {
@@ -144,7 +146,7 @@ const BY_OP: Partial<Record<Op, Record<string, string>>> = {
     validation_error: "Не получилось загрузить память. Попробуй ещё раз.",
     internal: "Не получилось загрузить память: сбой на сервере. Попробуй ещё раз чуть позже.",
   },
-  draftCreate: DRAFT_MODEL,
+  draftCreate: { ...DRAFT_MODEL, rate_limited: "Лимит черновиков на сегодня исчерпан — разговор сохранён." },
   draftGet: { ...DRAFT_MODEL, bad_response: "Черновик пришёл с ошибкой. Попробуй ещё раз чуть позже." },
   draftPatch: {
     ...DRAFT_MODEL,
@@ -157,6 +159,7 @@ const BY_OP: Partial<Record<Op, Record<string, string>>> = {
     llm_unavailable: "Агент сейчас не смог написать другой вариант. Прежний текст на месте — попробуй чуть позже.",
     llm_refusal: "Агент не смог написать другой вариант. Прежний текст на месте.",
     internal: "Не получилось: сбой на сервере. Прежний текст на месте — попробуй ещё раз.",
+    rate_limited: "Лимит черновиков на сегодня исчерпан — черновик сохранён.",
   },
   draftReject: { ...DRAFT_MODEL, not_editable: "Этот черновик уже отправлен — отменить отправку нельзя." },
   draftSend: DRAFT_SEND,
@@ -175,6 +178,8 @@ const BY_OP: Partial<Record<Op, Record<string, string>>> = {
     timeout: "Сервер не ответил вовремя. Нажми «Отправить снова» ещё раз — второй раз сообщение не уйдёт.",
     internal: "Сбой на сервере. Нажми «Отправить снова» ещё раз — второй раз сообщение не уйдёт.",
     bad_response: "Сервер ответил непонятно. Обнови ленту, прежде чем нажимать ещё раз.",
+    // Лимит общий с «Отправить» (АР-61): сообщение осталось в ленте в прежнем статусе.
+    rate_limited: "Лимит отправок на сегодня исчерпан — сообщение не отправлено снова и осталось в ленте.",
   },
   messageOriginal: {
     not_found: "Оригинал недоступен: сообщение больше не в ленте пары.",
@@ -199,8 +204,26 @@ export function waitText(seconds: number): string {
   return `${Math.ceil(seconds / 3600)} ч.`;
 }
 
+/**
+ * Дневные лимиты черновиков и отправок (АР-61, ТЗ §10): окно — до 00:00 UTC, срок из `Retry-After` — по часам
+ * устройства, как у лимита чата (`limitUntilText`). Текст — что станет можно и когда.
+ */
+const DAILY_LIMIT_NEXT: Partial<Record<Op, string>> = {
+  draftCreate: "Агент снова подготовит черновик",
+  draftRegenerate: "Другой вариант агент напишет",
+  draftSend: "Отправить можно будет",
+  messageResend: "Отправить снова можно будет",
+};
+
+/** Дневной лимит (429 `rate_limited`) на пути черновиков и отправки: ничего не сделано, повтор сегодня не поможет. */
+export function isDailyLimit(code: string, op: Op): boolean {
+  return code === "rate_limited" && DAILY_LIMIT_NEXT[op] !== undefined;
+}
+
 export function errorText(code: string, serverMessage?: string, retryAfter?: number, op?: Op): string {
   const base = (op && BY_OP[op]?.[code]) ?? BY_CODE[code] ?? serverMessage ?? BY_CODE.internal;
+  const next = op && code === "rate_limited" ? DAILY_LIMIT_NEXT[op] : undefined;
+  if (next) return retryAfter ? `${base} ${next} ${limitUntilText(retryAfter)}.` : base;
   if (code === "rate_limited" && retryAfter) return `${base.replace(/\.$/, "")} — через ${waitText(retryAfter)}`;
   return base;
 }
