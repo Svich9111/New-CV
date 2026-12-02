@@ -29,7 +29,13 @@ export function renderApp(opts: { server?: FakeServer; tg?: FakeTelegram | null 
   const user = userEvent.setup();
   // Человек нажимает кнопки не чаще раза в секунду: часы теста сдвигаются при каждом нажатии,
   // иначе подряд идущие нажатия гасит защита от двойного касания (DOUBLE_TAP_MS).
-  const realNow = Date.now.bind(Date);
+  // Повторный renderApp в одном тесте (перезапуск Mini App): с vitest 4+ vi.spyOn на уже
+  // замоканный Date.now возвращает тот же шпион, и Date.now.bind(Date) указал бы на него самого
+  // (бесконечная рекурсия). Поэтому новые часы строятся поверх прежней реализации — время
+  // не идёт назад, как и до обновления vitest.
+  const now = Date.now;
+  const previous = vi.isMockFunction(now) ? now.getMockImplementation() : undefined;
+  const realNow = previous ?? Date.now.bind(Date);
   let offset = 0;
   vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
   render(<App tg={tgApi} api={api} />);
