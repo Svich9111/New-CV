@@ -67,7 +67,7 @@ def test_file_has_user_note_separate_from_internal_note() -> None:
     """Текст для пользователя — отдельное поле файла: короткий, спокойный, с 112 (§9.3, принцип
     7), без внутренних пометок оператора (АР-номеров, «оператор», «продуктив»)."""
     assert RAW["verified_by_operator"] is False
-    assert NOTE == "Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112."
+    assert NOTE == "Этот список ещё не проверен. Если вам или кому-то рядом угрожает опасность, звоните 112."
     assert NOTE != INTERNAL_NOTE and len(NOTE) <= UNVERIFIED_NOTE_MAX
     for internal in ("АР-", "§", "оператор", "продуктив", "Б-1"):
         assert internal not in NOTE

@@ -62,7 +62,7 @@ export const CONTACTS: HelpContact[] = [
 ];
 
 /** Пометка непроверенного списка — как в `backend/app/help_contacts.json` (Б-110). */
-export const HELP_NOTE = "Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.";
+export const HELP_NOTE = "Этот список ещё не проверен. Если вам или кому-то рядом угрожает опасность, звоните 112.";
 
 /** Ответ `GET /help` по умолчанию: список не проверен оператором, как сейчас у сервера (АР-33, АР-60). */
 export const HELP: HelpContactList = { contacts: CONTACTS, verified_by_operator: false, unverified_note: HELP_NOTE };

@@ -2297,7 +2297,7 @@ export interface components {
             contacts: components["schemas"]["HelpContact"][];
             /** @description Список контактов проверен оператором (АР-33). Тот же признак, что в `GET /help` (`HelpContactList`, Б-110). */
             verified_by_operator: boolean;
-            /** @description Пометка для пользователя при `verified_by_operator` = false (например, «Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.»); клиент показывает её рядом с контактами. null — список проверен. Тот же текст, что в `GET /help` (Б-110). */
+            /** @description Пометка для пользователя при `verified_by_operator` = false (например, «Этот список ещё не проверен. Если вам или кому-то рядом угрожает опасность, звоните 112.»); клиент показывает её рядом с контактами. null — список проверен. Тот же текст, что в `GET /help` (Б-110). */
             unverified_note: string | null;
         };
         /**
@@ -2371,7 +2371,7 @@ export interface components {
             contacts: components["schemas"]["HelpContact"][];
             /** @description Список контактов проверен оператором (АР-33). Тот же признак, что в `GET /help` (`HelpContactList`, Б-110). */
             verified_by_operator: boolean;
-            /** @description Пометка для пользователя при `verified_by_operator` = false (например, «Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.»); клиент показывает её рядом с контактами. null — список проверен. Тот же текст, что в `GET /help` (Б-110). */
+            /** @description Пометка для пользователя при `verified_by_operator` = false (например, «Этот список ещё не проверен. Если вам или кому-то рядом угрожает опасность, звоните 112.»); клиент показывает её рядом с контактами. null — список проверен. Тот же текст, что в `GET /help` (Б-110). */
             unverified_note: string | null;
         };
         DraftOutcome: components["schemas"]["Draft"] | components["schemas"]["DraftCrisis"];
@@ -2543,7 +2543,7 @@ export interface components {
             contacts: components["schemas"]["HelpContact"][];
             /** @description Список контактов проверен оператором (АР-33). Тот же признак — в событии `crisis` и `DraftCrisis` (Б-110). */
             verified_by_operator: boolean;
-            /** @description Пометка для пользователя при `verified_by_operator` = false (например, «Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.»); клиент показывает её рядом с контактами. null — список проверен. Тот же текст — в событии `crisis` и `DraftCrisis` (Б-110). */
+            /** @description Пометка для пользователя при `verified_by_operator` = false (например, «Этот список ещё не проверен. Если вам или кому-то рядом угрожает опасность, звоните 112.»); клиент показывает её рядом с контактами. null — список проверен. Тот же текст — в событии `crisis` и `DraftCrisis` (Б-110). */
             unverified_note: string | null;
         };
         KbDocument: {

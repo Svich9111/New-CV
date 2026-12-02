@@ -81,7 +81,7 @@ describe("parseEvent — строгая проверка событий", () => 
 
   test("Б-110: crisis с verified_by_operator и unverified_note — пометка рядом с контактами; проверенный — без неё", () => {
     const good = { name: "Линия", phone: "8 800 000-00-00", description: "Выдуманная" };
-    const NOTE = "Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.";
+    const NOTE = "Этот список ещё не проверен. Если вам или кому-то рядом угрожает опасность, звоните 112.";
     const base = { message_id: "m", text: "Ответ протокола", replace: false, contacts: [good] };
     const note = (extra: Record<string, unknown>) => {
       const r = parseEvent(ev("crisis", { ...base, ...extra }), isHelpContact);

@@ -69,7 +69,7 @@ describe("isDraft", () => {
 });
 
 describe("isDraftCrisis и parseDraftOutcome (дискриминатор kind)", () => {
-  const NOTE = "Список линий помощи ещё уточняется. Если вам угрожает опасность — звоните 112.";
+  const NOTE = "Этот список ещё не проверен. Если вам или кому-то рядом угрожает опасность, звоните 112.";
   const crisis = { kind: "crisis", text: "Протокол", contacts: CONTACTS, draft_id: null, verified_by_operator: false, unverified_note: NOTE };
   test("строго: корректный, draft_id uuid/нет поля; список проверен — пометка null (Б-110)", () => {
     expect(isDraftCrisis(crisis)).toBe(true);

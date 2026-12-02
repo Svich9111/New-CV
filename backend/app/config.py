@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     telegram_bot_token: SecretStr = SecretStr("")
     # Максимальный возраст initData, секунд (ФТ-01)
-    init_data_max_age_s: int = 86400
+    init_data_max_age_s: int = 3600  # АР-62: окно initData 1 ч (ревью 5.3 MINOR-1), было 24 ч (АР-9)
     session_secret: SecretStr = SecretStr("")
     # Ключи шифрования текстов при хранении (ТЗ §9.1 п.3, задача 4.2): набор
     # «id:base64url(32 байта)» через запятую и id текущего; проверка — app.core.crypto.
