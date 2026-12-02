@@ -31,7 +31,8 @@ from __future__ import annotations
 # 0022 р.4 (A8): +2 — чужой и посторонний «Не отправлять» под гонкой — 404 как у несуществующего;
 # перечитывание новой ветки reject не отдаёт черновик прежней пары как «повтор» (не 204).
 # 5.0-stub (A3): +1 — сквозной сценарий на модели-заглушке: личное автора не доходит до получателя.
-ISOLATION_MIN = 385
+# 5.0-stub (A8): +2 — векторы заглушки не притягивают чужую память; заглушка без состояния.
+ISOLATION_MIN = 387
 
 ISOLATION_SET: dict[str, int] = {
     # RLS: личные таблицы видит только владелец; партнёр, бывший, посторонний, аноним — нет
@@ -138,4 +139,5 @@ ISOLATION_SET: dict[str, int] = {
     "tests/test_0022_r4_a8.py::test_reject_recheck_after_couple_ended_is_not_204": 1,
     # 5.0-stub (A3): сквозной сценарий на модели-заглушке (API, воркер конвейера, без сети)
     "tests/test_stub_mode_e2e.py::test_stub_isolation_": 1,
+    "tests/test_stub_mode_a8.py::test_isolation_": 2,
 }
